@@ -151,6 +151,7 @@ set( QA_PCBNEW_SRCS
     test_d356_export.cpp
     test_specctra_export.cpp
     test_step_model_color_transfer.cpp
+    test_step_export_embedded_alternates.cpp
     test_board_netlist_updater_fpid_change.cpp
     test_board_netlist_updater_nested_groups.cpp
     test_netlist_group_instances.cpp
@@ -162,6 +163,7 @@ set( QA_PCBNEW_SRCS
     test_pcb_grid_helper.cpp
     test_save_load.cpp
     test_stacked_pin_netlist.cpp
+    test_teardrop_marker_commit.cpp
     test_teardrop_shorts.cpp
     test_teardrop_uuid.cpp
     test_tracks_cleaner.cpp

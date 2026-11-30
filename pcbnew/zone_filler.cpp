@@ -531,6 +531,226 @@ bool ZONE_FILLER::mayHoldOutOfBoardCopper( const ZONE* aZone ) const
 }
 
 
+bool ZONE_FILLER::RemoveIsolatedIslands( ZONE* aZone, PCB_LAYER_ID aLayer, const ISOLATED_ISLANDS& aIslands )
+{
+    std::vector<int> islands = aIslands.m_IsolatedOutlines;
+
+    // The list of polygons to delete must be explored from last to first in list,
+    // to allow deleting a polygon from list without breaking the remaining of the list
+    std::sort( islands.begin(), islands.end(), std::greater<int>() );
+
+    std::shared_ptr<SHAPE_POLY_SET> poly = aZone->GetFilledPolysList( aLayer );
+    long long int                   minArea = aZone->GetMinIslandArea();
+    ISLAND_REMOVAL_MODE             mode = aZone->GetIslandRemovalMode();
+    std::vector<int>                kept;
+    int                             deleted = 0;
+
+    for( int idx : islands )
+    {
+        SHAPE_LINE_CHAIN& outline = poly->Outline( idx );
+
+        if( mode == ISLAND_REMOVAL_MODE::ALWAYS
+            || ( mode == ISLAND_REMOVAL_MODE::AREA && outline.Area( true ) < minArea ) )
+        {
+            poly->DeletePolygonAndTriangulationData( idx, false );
+            deleted++;
+        }
+        else
+        {
+            // Only the deletions still to come lie below it
+            kept.push_back( idx + deleted );
+        }
+    }
+
+    std::set<int> flags;
+
+    for( int idx : kept )
+        flags.insert( idx - deleted );
+
+    // The list is every island on the layer, so flags an earlier fill left behind go too
+    aZone->SetIslands( aLayer, std::move( flags ) );
+
+    if( deleted == 0 )
+        return false;
+
+    poly->UpdateTriangulationDataHash();
+    aZone->CalculateFilledArea();
+    return true;
+}
+
+
+bool ZONE_FILLER::RemoveIslands( const std::map<ZONE*, std::map<PCB_LAYER_ID, ISOLATED_ISLANDS>>& aIslandsMap,
+                                 bool aDebug, PROGRESS_REPORTER* aReporter, ZONE_LAYERS* aRemovedLayers,
+                                 ZONE_LAYERS* aFullyIsolatedLayers )
+{
+    for( const auto& [ zone, zoneIslands ] : aIslandsMap )
+    {
+        // Track per-layer isolation, and skip island removal on layers where every
+        // outline is an island (unconnected pour — must be preserved as-is).
+        bool allLayersFullyIsolated = true;
+
+        for( const auto& [ layer, layerIslands ] : zoneIslands )
+        {
+            bool layerFullyIsolated = ( layerIslands.m_IsolatedOutlines.size()
+                                        == static_cast<size_t>( zone->GetFilledPolysList( layer )->OutlineCount() ) );
+
+            if( !layerFullyIsolated )
+                allLayersFullyIsolated = false;
+            else if( aFullyIsolatedLayers )
+                aFullyIsolatedLayers->insert( { zone, layer } );
+        }
+
+        if( allLayersFullyIsolated )
+            continue;
+
+        for( const auto& [ layer, layerIslands ] : zoneIslands )
+        {
+            if( aDebug && LSET::InternalCuMask().Contains( layer ) )
+                continue;
+
+            if( RemoveIsolatedIslands( zone, layer, layerIslands ) && aRemovedLayers )
+                aRemovedLayers->insert( { zone, layer } );
+
+            if( aReporter && aReporter->IsCancelled() )
+                return false;
+        }
+    }
+
+    return true;
+}
+
+
+void ZONE_FILLER::UnflashUnreachedItems( BOARD* aBoard, const std::set<int>* aNets )
+{
+    LSET cuMask = LSET::AllCuMask( aBoard->GetCopperLayerCount() );
+
+    // Build a spatial index per filled zone-layer for O(log V) containment queries instead of
+    // O(V) ray-casting. This is critical for boards with large zone fills (many vertices) and
+    // many vias/pads.
+    struct INDEXED_ZONE
+    {
+        BOX2I                                       bbox;
+        std::unique_ptr<POLY_YSTRIPES_INDEX>        index;
+    };
+
+    struct NET_LAYER_HASH
+    {
+        size_t operator()( const std::pair<int, PCB_LAYER_ID>& k ) const
+        {
+            return std::hash<int>()( k.first ) ^ ( std::hash<int>()( k.second ) << 16 );
+        }
+    };
+
+    std::unordered_map<std::pair<int, PCB_LAYER_ID>, std::vector<INDEXED_ZONE>, NET_LAYER_HASH>
+            filledZonesByNetLayer;
+
+    auto inScope =
+            [&]( int aNetcode )
+            {
+                return !aNets || aNets->contains( aNetcode );
+            };
+
+    for( ZONE* zone : aBoard->Zones() )
+    {
+        if( zone->GetIsRuleArea() || !inScope( zone->GetNetCode() ) )
+            continue;
+
+        for( PCB_LAYER_ID layer : zone->GetLayerSet() )
+        {
+            if( !zone->HasFilledPolysForLayer( layer ) )
+                continue;
+
+            const std::shared_ptr<SHAPE_POLY_SET>& fill = zone->GetFilledPolysList( layer );
+
+            if( fill->IsEmpty() )
+                continue;
+
+            INDEXED_ZONE iz;
+            iz.bbox = fill->BBox();
+            iz.index = std::make_unique<POLY_YSTRIPES_INDEX>();
+            iz.index->Build( *fill );
+            filledZonesByNetLayer[{ zone->GetNetCode(), layer }].push_back( std::move( iz ) );
+        }
+    }
+
+    auto zoneReachesPoint =
+            [&]( int aNetcode, PCB_LAYER_ID aLayer, const VECTOR2I& aCenter, int aRadius ) -> bool
+            {
+                auto it = filledZonesByNetLayer.find( { aNetcode, aLayer } );
+
+                if( it == filledZonesByNetLayer.end() )
+                    return false;
+
+                for( const INDEXED_ZONE& iz : it->second )
+                {
+                    if( !iz.bbox.GetInflated( aRadius ).Contains( aCenter ) )
+                        continue;
+
+                    if( iz.index->Contains( aCenter, aRadius ) )
+                        return true;
+                }
+
+                return false;
+            };
+
+    for( PCB_TRACK* track : aBoard->Tracks() )
+    {
+        if( track->Type() != PCB_VIA_T || !inScope( track->GetNetCode() ) )
+            continue;
+
+        PCB_VIA*  via = static_cast<PCB_VIA*>( track );
+        VECTOR2I  center = via->GetPosition();
+        int       holeRadius = via->GetDrillValue() / 2;
+        int       netcode = via->GetNetCode();
+        LSET      layers = via->GetLayerSet() & cuMask;
+
+        for( PCB_LAYER_ID layer : layers )
+        {
+            if( via->GetZoneLayerOverride( layer ) != ZLO_FORCE_FLASHED )
+                continue;
+
+            int reach = std::max( holeRadius, via->GetWidth( layer ) / 2 );
+
+            if( !zoneReachesPoint( netcode, layer, center, reach ) )
+                via->SetZoneLayerOverride( layer, ZLO_FORCE_NO_ZONE_CONNECTION );
+        }
+    }
+
+    for( FOOTPRINT* footprint : aBoard->Footprints() )
+    {
+        for( PAD* pad : footprint->Pads() )
+        {
+            if( !inScope( pad->GetNetCode() ) )
+                continue;
+
+            VECTOR2I center = pad->GetPosition();
+            int      netcode = pad->GetNetCode();
+            LSET     layers = pad->GetLayerSet() & cuMask;
+
+            int holeRadius = 0;
+
+            if( pad->HasHole() )
+                holeRadius = std::min( pad->GetDrillSize().x, pad->GetDrillSize().y ) / 2;
+
+            for( PCB_LAYER_ID layer : layers )
+            {
+                if( pad->GetZoneLayerOverride( layer ) != ZLO_FORCE_FLASHED )
+                    continue;
+
+                // A thermal spoke reaches the pad copper edge. Testing only the hole radius lands
+                // on the spoke endpoint and rounds out for some hole sizes, dropping a connected
+                // pad's flashing (issue 24865). Use the pad copper radius, still inside the gap.
+                VECTOR2I padSize = pad->GetSize( layer );
+                int      reach = std::max( holeRadius, std::min( padSize.x, padSize.y ) / 2 );
+
+                if( !zoneReachesPoint( netcode, layer, center, reach ) )
+                    pad->SetZoneLayerOverride( layer, ZLO_FORCE_NO_ZONE_CONNECTION );
+            }
+        }
+    }
+}
+
+
 BOX2I ZONE_FILLER::zoneKnockoutQueryBox( const ZONE* aZone ) const
 {
     // Dependency discovery requires this box to cover every indexed zone that can pass
@@ -631,10 +851,6 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
     // Ensure that multiple threads don't attempt to initialize the advanced cfg global at the same
     // time.
     ADVANCED_CFG::GetCfg();
-
-    // Rebuild (from scratch, ignoring dirty flags) just in case. This really needs to be reliable.
-    connectivity->ClearRatsnest();
-    connectivity->Build( m_board, m_progressReporter );
 
     m_worstClearance = m_board->GetMaxClearanceValue();
 
@@ -1236,79 +1452,19 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
     // Track zone-layer pairs that had islands removed for potential iterative refill.
     // Per-layer granularity lets the iterative loop re-refill only the layers that actually
     // changed, instead of every layer of every changed zone.
-    std::set<std::pair<ZONE*, PCB_LAYER_ID>> zonesWithRemovedIslandLayers;
+    ZONE_LAYERS zonesWithRemovedIslandLayers;
 
     // Per-layer tracking: a zone-layer pair is "initially fully isolated" when every fill
     // outline on that layer was an island in the initial pass (i.e. the zone has no pad
     // connectivity on that layer).  Used in the iterative loop to distinguish legitimately
     // unconnected pours — which must be preserved — from zones that became fully isolated
     // only because other fills changed.
-    std::set<std::pair<ZONE*, PCB_LAYER_ID>> initiallyFullyIsolatedLayers;
+    ZONE_LAYERS initiallyFullyIsolatedLayers;
 
-    for( const auto& [ zone, zoneIslands ] : isolatedIslandsMap )
+    if( !RemoveIslands( isolatedIslandsMap, m_debugZoneFiller, m_progressReporter, &zonesWithRemovedIslandLayers,
+                        &initiallyFullyIsolatedLayers ) )
     {
-        // Track per-layer isolation, and skip island removal on layers where every
-        // outline is an island (unconnected pour — must be preserved as-is).
-        bool allLayersFullyIsolated = true;
-
-        for( const auto& [ layer, layerIslands ] : zoneIslands )
-        {
-            bool layerFullyIsolated = ( layerIslands.m_IsolatedOutlines.size()
-                                        == static_cast<size_t>( zone->GetFilledPolysList( layer )->OutlineCount() ) );
-
-            if( layerFullyIsolated )
-                initiallyFullyIsolatedLayers.insert( { zone, layer } );
-            else
-                allLayersFullyIsolated = false;
-        }
-
-        if( allLayersFullyIsolated )
-            continue;
-
-        for( const auto& [ layer, layerIslands ] : zoneIslands )
-        {
-            if( m_debugZoneFiller && LSET::InternalCuMask().Contains( layer ) )
-                continue;
-
-            if( layerIslands.m_IsolatedOutlines.empty() )
-                continue;
-
-            std::vector<int> islands = layerIslands.m_IsolatedOutlines;
-
-            // The list of polygons to delete must be explored from last to first in list,
-            // to allow deleting a polygon from list without breaking the remaining of the list
-            std::sort( islands.begin(), islands.end(), std::greater<int>() );
-
-            std::shared_ptr<SHAPE_POLY_SET> poly = zone->GetFilledPolysList( layer );
-            long long int                   minArea = zone->GetMinIslandArea();
-            ISLAND_REMOVAL_MODE             mode = zone->GetIslandRemovalMode();
-
-            for( int idx : islands )
-            {
-                SHAPE_LINE_CHAIN& outline = poly->Outline( idx );
-
-                if( mode == ISLAND_REMOVAL_MODE::ALWAYS )
-                {
-                    poly->DeletePolygonAndTriangulationData( idx, false );
-                    zonesWithRemovedIslandLayers.insert( { zone, layer } );
-                }
-                else if ( mode == ISLAND_REMOVAL_MODE::AREA && outline.Area( true ) < minArea )
-                {
-                    poly->DeletePolygonAndTriangulationData( idx, false );
-                    zonesWithRemovedIslandLayers.insert( { zone, layer } );
-                }
-                else
-                {
-                    zone->SetIsIsland( layer, idx );
-                }
-            }
-
-            poly->UpdateTriangulationDataHash();
-            zone->CalculateFilledArea();
-
-            if( m_progressReporter && m_progressReporter->IsCancelled() )
-                return false;
-        }
+        return false;
     }
 
     // Iterative refill: when islands are removed, overlapping zones may be able to reclaim
@@ -1573,9 +1729,6 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
                     if( m_debugZoneFiller && LSET::InternalCuMask().Contains( layer ) )
                         continue;
 
-                    if( layerIslands.m_IsolatedOutlines.empty() )
-                        continue;
-
                     // Preserve layers that were initially fully isolated (unconnected pours):
                     // if every outline on this layer is still an island, keep them as-is.
                     if( initiallyFullyIsolatedLayers.count( { zone, layer } ) > 0 )
@@ -1587,27 +1740,7 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
                         }
                     }
 
-                    std::vector<int> islands = layerIslands.m_IsolatedOutlines;
-                    std::sort( islands.begin(), islands.end(), std::greater<int>() );
-
-                    std::shared_ptr<SHAPE_POLY_SET> poly = zone->GetFilledPolysList( layer );
-                    long long int                   minArea = zone->GetMinIslandArea();
-                    ISLAND_REMOVAL_MODE             mode = zone->GetIslandRemovalMode();
-
-                    for( int idx : islands )
-                    {
-                        SHAPE_LINE_CHAIN& outline = poly->Outline( idx );
-
-                        if( mode == ISLAND_REMOVAL_MODE::ALWAYS )
-                            poly->DeletePolygonAndTriangulationData( idx, false );
-                        else if( mode == ISLAND_REMOVAL_MODE::AREA && outline.Area( true ) < minArea )
-                            poly->DeletePolygonAndTriangulationData( idx, false );
-                        else
-                            zone->SetIsIsland( layer, idx );
-                    }
-
-                    poly->UpdateTriangulationDataHash();
-                    zone->CalculateFilledArea();
+                    RemoveIsolatedIslands( zone, layer, layerIslands );
                 }
             }
 
@@ -1663,6 +1796,7 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
     using island_check_return = std::vector<std::pair<std::shared_ptr<SHAPE_POLY_SET>, int>>;
 
     std::vector<std::pair<std::shared_ptr<SHAPE_POLY_SET>, double>> polys_to_check;
+    std::map<const SHAPE_POLY_SET*, std::pair<ZONE*, PCB_LAYER_ID>> polyOwners;
 
     // rough estimate to save re-allocation time
     polys_to_check.reserve( m_board->GetCopperLayerCount() * aZones.size() );
@@ -1688,6 +1822,7 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
                 continue;
 
             polys_to_check.emplace_back( zone->GetFilledPolysList( layer ), minArea );
+            polyOwners[polys_to_check.back().first.get()] = { zone, layer };
         }
     }
 
@@ -1778,6 +1913,8 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
     if( cancelled.load() )
         return false;
 
+    std::map<const SHAPE_POLY_SET*, std::vector<int>> deletedOutlines;
+
     for( size_t ii = 0; ii < island_returns.size(); ++ii )
     {
         std::future<island_check_return>& ret = island_returns[ii];
@@ -1785,8 +1922,18 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
         if( ret.valid() )
         {
             for( auto& action_item : ret.get() )
+            {
                 action_item.first->DeletePolygonAndTriangulationData( action_item.second, true );
+                deletedOutlines[action_item.first.get()].push_back( action_item.second );
+            }
         }
+    }
+
+    // Island flags were set before these deletions
+    for( const auto& [poly, deleted] : deletedOutlines )
+    {
+        const auto& [zone, layer] = polyOwners.at( poly );
+        zone->RemapIslands( layer, deleted );
     }
 
     for( ZONE* zone : aZones )
@@ -1796,122 +1943,7 @@ bool ZONE_FILLER::Fill( const std::vector<ZONE*>& aZones, bool aCheck, wxWindow*
     // The first pass (before filling) marks vias as ZLO_FORCE_FLASHED if they're within the
     // zone outline. However, if the fill doesn't actually reach the via (due to obstacles like
     // tracks), we should not flash the via. See https://gitlab.com/kicad/code/kicad/-/issues/22010
-    //
-    // Build a spatial index per filled zone-layer for O(log V) containment queries instead of
-    // O(V) ray-casting. This is critical for boards with large zone fills (many vertices) and
-    // many vias/pads.
-    struct INDEXED_ZONE
-    {
-        BOX2I                                       bbox;
-        std::unique_ptr<POLY_YSTRIPES_INDEX>        index;
-    };
-
-    struct NET_LAYER_HASH
-    {
-        size_t operator()( const std::pair<int, PCB_LAYER_ID>& k ) const
-        {
-            return std::hash<int>()( k.first ) ^ ( std::hash<int>()( k.second ) << 16 );
-        }
-    };
-
-    std::unordered_map<std::pair<int, PCB_LAYER_ID>, std::vector<INDEXED_ZONE>, NET_LAYER_HASH>
-            filledZonesByNetLayer;
-
-    for( ZONE* zone : m_board->Zones() )
-    {
-        if( zone->GetIsRuleArea() )
-            continue;
-
-        for( PCB_LAYER_ID layer : zone->GetLayerSet() )
-        {
-            if( !zone->HasFilledPolysForLayer( layer ) )
-                continue;
-
-            const std::shared_ptr<SHAPE_POLY_SET>& fill = zone->GetFilledPolysList( layer );
-
-            if( fill->IsEmpty() )
-                continue;
-
-            INDEXED_ZONE iz;
-            iz.bbox = fill->BBox();
-            iz.index = std::make_unique<POLY_YSTRIPES_INDEX>();
-            iz.index->Build( *fill );
-            filledZonesByNetLayer[{ zone->GetNetCode(), layer }].push_back( std::move( iz ) );
-        }
-    }
-
-    auto zoneReachesPoint =
-            [&]( int aNetcode, PCB_LAYER_ID aLayer, const VECTOR2I& aCenter, int aRadius ) -> bool
-            {
-                auto it = filledZonesByNetLayer.find( { aNetcode, aLayer } );
-
-                if( it == filledZonesByNetLayer.end() )
-                    return false;
-
-                for( const INDEXED_ZONE& iz : it->second )
-                {
-                    if( !iz.bbox.GetInflated( aRadius ).Contains( aCenter ) )
-                        continue;
-
-                    if( iz.index->Contains( aCenter, aRadius ) )
-                        return true;
-                }
-
-                return false;
-            };
-
-    for( PCB_TRACK* track : m_board->Tracks() )
-    {
-        if( track->Type() != PCB_VIA_T )
-            continue;
-
-        PCB_VIA*  via = static_cast<PCB_VIA*>( track );
-        VECTOR2I  center = via->GetPosition();
-        int       holeRadius = via->GetDrillValue() / 2;
-        int       netcode = via->GetNetCode();
-        LSET      layers = via->GetLayerSet() & boardCuMask;
-
-        for( PCB_LAYER_ID layer : layers )
-        {
-            if( via->GetZoneLayerOverride( layer ) != ZLO_FORCE_FLASHED )
-                continue;
-
-            int reach = std::max( holeRadius, via->GetWidth( layer ) / 2 );
-
-            if( !zoneReachesPoint( netcode, layer, center, reach ) )
-                via->SetZoneLayerOverride( layer, ZLO_FORCE_NO_ZONE_CONNECTION );
-        }
-    }
-
-    for( FOOTPRINT* footprint : m_board->Footprints() )
-    {
-        for( PAD* pad : footprint->Pads() )
-        {
-            VECTOR2I center = pad->GetPosition();
-            int      netcode = pad->GetNetCode();
-            LSET     layers = pad->GetLayerSet() & boardCuMask;
-
-            int holeRadius = 0;
-
-            if( pad->HasHole() )
-                holeRadius = std::min( pad->GetDrillSize().x, pad->GetDrillSize().y ) / 2;
-
-            for( PCB_LAYER_ID layer : layers )
-            {
-                if( pad->GetZoneLayerOverride( layer ) != ZLO_FORCE_FLASHED )
-                    continue;
-
-                // A thermal spoke reaches the pad copper edge. Testing only the hole radius lands
-                // on the spoke endpoint and rounds out for some hole sizes, dropping a connected
-                // pad's flashing (issue 24865). Use the pad copper radius, still inside the gap.
-                VECTOR2I padSize = pad->GetSize( layer );
-                int      reach = std::max( holeRadius, std::min( padSize.x, padSize.y ) / 2 );
-
-                if( !zoneReachesPoint( netcode, layer, center, reach ) )
-                    pad->SetZoneLayerOverride( layer, ZLO_FORCE_NO_ZONE_CONNECTION );
-            }
-        }
-    }
+    UnflashUnreachedItems( m_board );
 
     if( aCheck )
     {

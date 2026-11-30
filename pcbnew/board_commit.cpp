@@ -357,6 +357,15 @@ void BOARD_COMMIT::Push( const wxString& aMessage, int aCommitFlags )
                                 return;
                             }
 
+                            // These sit on copper layers but carry no copper, and a DRC marker
+                            // would otherwise retire and rebuild the teardrops it lands near
+                            if( aItem->Type() == PCB_MARKER_T
+                                || aItem->Type() == PCB_REFERENCE_IMAGE_T
+                                || aItem->Type() == PCB_POINT_T )
+                            {
+                                return;
+                            }
+
                             // A group and its members can both be in the commit.
                             if( ( aItem->GetLayerSet() & LSET::AllCuMask() ).any()
                                 && dirtyCopperSeen.insert( aItem ).second )
@@ -455,6 +464,10 @@ void BOARD_COMMIT::Push( const wxString& aMessage, int aCommitFlags )
                 {
                     if( FOOTPRINT* parentFP = board->GetFirstFootprint() )
                         parentFP->Add( boardItem );
+                }
+                else if( FOOTPRINT* parentFP = boardItem->GetParentFootprint() )
+                {
+                    parentFP->Add( boardItem );
                 }
                 else
                 {
