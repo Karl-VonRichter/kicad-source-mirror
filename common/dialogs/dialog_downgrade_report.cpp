@@ -19,6 +19,7 @@
 
 #include "dialog_downgrade_report.h"
 
+#include <widgets/ui_common.h>
 #include <confirm.h>
 #include <kiplatform/io.h>
 #include <kiplatform/ui.h>
@@ -26,7 +27,7 @@
 
 #include <wx/filedlg.h>
 #include <wx/filename.h>
-#include <wx/msgdlg.h>
+#include <wx/dirdlg.h>
 
 
 DIALOG_DOWNGRADE_REPORT::DIALOG_DOWNGRADE_REPORT( wxWindow* aParent, const wxString& aTargetName,
@@ -97,18 +98,10 @@ void DIALOG_DOWNGRADE_REPORT::OnSaveReport( wxCommandEvent& aEvent )
     fn = dlg.GetPath();
 
     if( fn.GetExt().IsEmpty() )
-    {
         fn.SetExt( FILEEXT::TextFileExtension );
 
-        // The save dialog checked the original path, not the path with the added extension.
-        if( fn.FileExists()
-            && wxMessageBox( wxString::Format( _( "The file '%s' already exists. Overwrite it?" ), fn.GetFullPath() ),
-                             _( "Save Compatibility Report" ), wxYES_NO | wxNO_DEFAULT | wxICON_WARNING, this )
-                       != wxYES )
-        {
-            return;
-        }
-    }
+    if( !ConfirmAddedExtensionOverwrite( this, dlg.GetPath(), fn.GetFullPath() ) )
+        return;
 
     wxScopedCharBuffer utf8 = m_reportText.ToUTF8();
     wxString           error;

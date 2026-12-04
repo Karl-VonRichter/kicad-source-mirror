@@ -142,12 +142,14 @@ set( QA_PCBNEW_SRCS
     test_plot_pad_mask.cpp
     test_plot_footprint_scaled_text.cpp
     test_pcb_textbox.cpp
+    test_pcb_table.cpp
     test_prettifier.cpp
     test_pcb_render_settings.cpp
     test_libeval_compiler.cpp
     test_reference_image_load.cpp
     test_complex_padstack_export.cpp
     test_padstack_clone.cpp
+    test_padstack_equality.cpp
     test_gencad_export.cpp
     test_idf_export.cpp
     test_d356_export.cpp
