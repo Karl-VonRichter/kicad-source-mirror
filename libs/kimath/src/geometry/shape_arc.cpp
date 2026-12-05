@@ -254,6 +254,14 @@ bool SHAPE_ARC::IsEffectiveLine() const
 }
 
 
+bool SHAPE_ARC::CollisionUsesFullCircle( int aClearance ) const
+{
+    // A stroked arc is measured against its stroke, and the circle only knows the centerline
+    return m_width == 0 && GetCentralAngle().AsDegrees() > 180.0
+           && ( m_start - m_end ).SquaredEuclideanNorm() < SEG::Square( aClearance );
+}
+
+
 // Report the closest colliding candidate, not just the last one that collided
 static bool collideClosestCandidate( const SHAPE_ARC& aArc, const std::vector<VECTOR2I>& aCandidates, int aClearance,
                                      int* aActual, VECTOR2I* aLocation )
@@ -323,12 +331,8 @@ bool SHAPE_ARC::Collide( const SEG& aSeg, int aClearance, int* aActual, VECTOR2I
     }
 
     SHAPE_CIRCLE circle( center, radius );
-    ecoord   clearance_sq = SEG::Square( aClearance );
 
-    // Circle or at least an arc with less space remaining than the clearance. Zero width only,
-    // because the circle measures the centerline
-    if( m_width == 0 && GetCentralAngle().AsDegrees() > 180.0
-        && ( m_start - m_end ).SquaredEuclideanNorm() < clearance_sq )
+    if( CollisionUsesFullCircle( aClearance ) )
     {
         ecoord   a_dist_sq = ( aSeg.A - center ).SquaredEuclideanNorm();
         ecoord   b_dist_sq = ( aSeg.B - center ).SquaredEuclideanNorm();
@@ -577,6 +581,7 @@ bool SHAPE_ARC::NearestPoints( const SHAPE_CIRCLE& aCircle, VECTOR2I& aPtA, VECT
 bool SHAPE_ARC::NearestPoints( const SEG& aSeg, VECTOR2I& aPtA, VECTOR2I& aPtB,
                                int64_t& aDistSq ) const
 {
+    // Point A belongs to this arc and point B to the segment, in every case below
     aDistSq = std::numeric_limits<int64_t>::max();
     CIRCLE circle( GetCenter(), GetRadius() );
 
@@ -598,13 +603,13 @@ bool SHAPE_ARC::NearestPoints( const SEG& aSeg, VECTOR2I& aPtA, VECTOR2I& aPtB,
     {
         if( sliceContainsPoint( pt ) )
         {
-            VECTOR2I nearestPt = circle.NearestPoint( pt );
-            int64_t distSq = pt.SquaredDistance( nearestPt );
+            VECTOR2I ptOnArc = circle.NearestPoint( pt );
+            int64_t  distSq = pt.SquaredDistance( ptOnArc );
 
             if( distSq < aDistSq )
             {
                 aDistSq = distSq;
-                aPtA = nearestPt;
+                aPtA = ptOnArc;
                 aPtB = pt;
             }
         }
@@ -613,41 +618,45 @@ bool SHAPE_ARC::NearestPoints( const SEG& aSeg, VECTOR2I& aPtA, VECTOR2I& aPtB,
     // Check the endpoints of the arc against the nearest point on the segment
     for( const VECTOR2I& pt : { m_start, m_end } )
     {
-        VECTOR2I nearestPt = aSeg.NearestPoint( pt );
-        int64_t distSq = pt.SquaredDistance( nearestPt );
+        VECTOR2I ptOnSeg = aSeg.NearestPoint( pt );
+        int64_t  distSq = pt.SquaredDistance( ptOnSeg );
 
         if( distSq < aDistSq )
         {
             aDistSq = distSq;
             aPtA = pt;
-            aPtB = nearestPt;
+            aPtB = ptOnSeg;
         }
     }
 
     // Check the closest points on the segment to the circle (for segments outside the arc)
-    VECTOR2I segNearestPt = aSeg.NearestPoint( GetCenter() );
+    VECTOR2I ptOnSeg = aSeg.NearestPoint( GetCenter() );
 
-    if( sliceContainsPoint( segNearestPt ) )
+    if( sliceContainsPoint( ptOnSeg ) )
     {
-        VECTOR2I circleNearestPt = circle.NearestPoint( segNearestPt );
-        int64_t distSq = segNearestPt.SquaredDistance( circleNearestPt );
+        VECTOR2I ptOnArc = circle.NearestPoint( ptOnSeg );
+        int64_t  distSq = ptOnSeg.SquaredDistance( ptOnArc );
 
         if( distSq < aDistSq )
         {
             aDistSq = distSq;
-            aPtA = segNearestPt;
-            aPtB = circleNearestPt;
+            aPtA = ptOnArc;
+            aPtB = ptOnSeg;
         }
     }
 
-    // Adjust point A by half the arc width towards point B
-    VECTOR2I dir = ( aPtB - aPtA ).Resize( GetWidth() / 2 );
-    aPtA += dir;
-
+    // A point inside the stroke touches the arc, so do not push point A past it
     if( aDistSq < SEG::Square( GetWidth() / 2 ) )
+    {
+        aPtA = aPtB;
         aDistSq = 0;
+    }
     else
+    {
+        // Adjust point A by half the arc width towards point B
+        aPtA += ( aPtB - aPtA ).Resize( GetWidth() / 2 );
         aDistSq = aPtA.SquaredDistance( aPtB );
+    }
 
     return true;
 }
@@ -656,8 +665,6 @@ bool SHAPE_ARC::NearestPoints( const SEG& aSeg, VECTOR2I& aPtA, VECTOR2I& aPtB,
 bool SHAPE_ARC::NearestPoints( const SHAPE_RECT& aRect, VECTOR2I& aPtA, VECTOR2I& aPtB,
                                int64_t& aDistSq ) const
 {
-    aDistSq = std::numeric_limits<int64_t>::max();
-
     SHAPE_LINE_CHAIN lineChain( aRect.Outline() );
 
     // Reverse the output points to match the rect_outline/arc order
