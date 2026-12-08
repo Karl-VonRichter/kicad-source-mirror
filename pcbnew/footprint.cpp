@@ -3557,31 +3557,6 @@ const BOX2I FOOTPRINT::ViewBBox() const
 }
 
 
-bool FOOTPRINT::IsLibNameValid( const wxString & aName )
-{
-    const wxChar * invalids = StringLibNameInvalidChars( false );
-
-    if( aName.find_first_of( invalids ) != std::string::npos )
-        return false;
-
-    return true;
-}
-
-
-const wxChar* FOOTPRINT::StringLibNameInvalidChars( bool aUserReadable )
-{
-    // Filename rules are a superset of LIB_ID rules; the machine-readable list is the shared
-    // source of truth, while the human-readable spelling stays local.
-    static const wxString invalidChars = GetLibFilenameForbiddenChars();
-    static const wxChar invalidCharsReadable[] = wxT("% $ < > 'tab' 'return' 'line feed' \\ \" / :");
-
-    if( aUserReadable )
-        return invalidCharsReadable;
-    else
-        return invalidChars.wc_str();
-}
-
-
 void FOOTPRINT::Move( const VECTOR2I& aMoveVector )
 {
     if( aMoveVector.x == 0 && aMoveVector.y == 0 )
@@ -5063,7 +5038,8 @@ void FOOTPRINT::TransformPadsToPolySet( SHAPE_POLY_SET& aBuffer, PCB_LAYER_ID aL
 
 void FOOTPRINT::TransformFPShapesToPolySet( SHAPE_POLY_SET& aBuffer, PCB_LAYER_ID aLayer, int aClearance,
                                             int aError, ERROR_LOC aErrorLoc, bool aIncludeText,
-                                            bool aIncludeShapes, bool aIncludePrivateItems ) const
+                                            bool aIncludeShapes, bool aIncludePrivateItems,
+                                            const std::function<bool( const PCB_TEXT& )>& aTextFilter ) const
 {
     for( BOARD_ITEM* item : GraphicalItems() )
     {
@@ -5074,8 +5050,11 @@ void FOOTPRINT::TransformFPShapesToPolySet( SHAPE_POLY_SET& aBuffer, PCB_LAYER_I
         {
             PCB_TEXT* text = static_cast<PCB_TEXT*>( item );
 
-            if( aLayer == UNDEFINED_LAYER || text->GetLayer() == aLayer )
+            if( ( aLayer == UNDEFINED_LAYER || text->GetLayer() == aLayer )
+                    && ( !aTextFilter || aTextFilter( *text ) ) )
+            {
                 text->TransformTextToPolySet( aBuffer, aClearance, aError, aErrorLoc );
+            }
         }
 
         if( item->Type() == PCB_TEXTBOX_T && aIncludeText )
@@ -5114,8 +5093,11 @@ void FOOTPRINT::TransformFPShapesToPolySet( SHAPE_POLY_SET& aBuffer, PCB_LAYER_I
     {
         for( const PCB_FIELD* field : m_fields )
         {
-            if( ( aLayer == UNDEFINED_LAYER || field->GetLayer() == aLayer ) && field->IsVisible() )
+            if( ( aLayer == UNDEFINED_LAYER || field->GetLayer() == aLayer ) && field->IsVisible()
+                    && ( !aTextFilter || aTextFilter( *field ) ) )
+            {
                 field->TransformTextToPolySet( aBuffer, aClearance, aError, aErrorLoc );
+            }
         }
     }
 }

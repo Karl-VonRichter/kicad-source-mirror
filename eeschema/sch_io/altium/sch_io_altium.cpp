@@ -414,7 +414,7 @@ wxString SCH_IO_ALTIUM::getLibName()
             m_libName = "noname";
 
         m_libName += "-altium-import";
-        m_libName = LIB_ID::FixIllegalChars( m_libName, true ).wx_str();
+        m_libName = LIB_ID::FixIllegalLibNicknameChars( m_libName ).wx_str();
     }
 
     return m_libName;
@@ -6363,6 +6363,7 @@ SCH_IO_ALTIUM::ParseLibFile( const ALTIUM_COMPOUND_FILE& aAltiumLibFile )
             valField.SetText( name );
 
         symbol->SetName( name );
+        symbol->SetLibId( AltiumToKiCadLibID( getLibName(), name ) );
         ret[name] = symbol;
     }
 
