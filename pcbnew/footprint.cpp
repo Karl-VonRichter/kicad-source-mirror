@@ -461,22 +461,6 @@ std::vector<PROPERTY_BASE*> FOOTPRINT::GetDynamicProperties() const
                 return it->second.get();
             };
 
-    for( PCB_FIELD* field : GetFields() )
-    {
-        if( !field->IsMandatory() )
-            continue;
-
-        if( !isFPedit && field->IsPrivate() )
-            continue;
-
-        const wxString& name = field->GetUntranslatedName();
-
-        if( PROPERTY_MANAGER::Instance().GetProperty( TYPE_HASH( FOOTPRINT ), name ) )
-            continue;
-
-        props.push_back( getOrCreate( name ) );
-    }
-
     std::vector<PCB_FIELD*> userFields;
 
     for( PCB_FIELD* field : GetFields() )
@@ -4939,33 +4923,6 @@ bool FOOTPRINT::cmp_padstack::operator()( const PAD* aFirst, const PAD* aSecond 
 #endif
 
 
-bool FOOTPRINT::cmp_zones::operator()( const ZONE* aFirst, const ZONE* aSecond ) const
-{
-    if( aFirst->GetAssignedPriority() != aSecond->GetAssignedPriority() )
-        return aFirst->GetAssignedPriority() < aSecond->GetAssignedPriority();
-
-    if( aFirst->GetLayerSet() != aSecond->GetLayerSet() )
-        return aFirst->GetLayerSet().Seq() < aSecond->GetLayerSet().Seq();
-
-    const SHAPE_POLY_SET aLib = aFirst->GetLibraryOutline();
-    const SHAPE_POLY_SET bLib = aSecond->GetLibraryOutline();
-
-    if( aLib.TotalVertices() != bLib.TotalVertices() )
-        return aLib.TotalVertices() < bLib.TotalVertices();
-
-    for( int ii = 0; ii < aLib.TotalVertices(); ++ii )
-    {
-        if( std::optional<bool> cmp = cmp_points_opt( aLib.CVertex( ii ), bLib.CVertex( ii ) ) )
-            return *cmp;
-    }
-
-    if( aFirst->m_Uuid != aSecond->m_Uuid )
-        return aFirst->m_Uuid < aSecond->m_Uuid;
-
-    return aFirst < aSecond;
-}
-
-
 void FOOTPRINT::TransformPadsToPolySet( SHAPE_POLY_SET& aBuffer, PCB_LAYER_ID aLayer, int aClearance,
                                         int aMaxError, ERROR_LOC aErrorLoc ) const
 {
@@ -5315,6 +5272,13 @@ static struct FOOTPRINT_DESC
         propMgr.AddProperty( new PROPERTY<FOOTPRINT, wxString>( _HKI( "Reference" ),
                     &FOOTPRINT::SetReference, &FOOTPRINT::GetReferenceAsString ),
                     groupFields );
+
+        // Rule expressions resolve names at class level, so register these before any panel exists
+        for( FIELD_T fieldType : { FIELD_T::VALUE, FIELD_T::DATASHEET, FIELD_T::DESCRIPTION } )
+        {
+            propMgr.AddProperty( new PCB_FOOTPRINT_FIELD_PROPERTY( GetDefaultFieldName( fieldType, UNTRANSLATED ) ),
+                                 groupFields );
+        }
 
         const wxString propertyFields = _HKI( "Footprint Properties" );
 

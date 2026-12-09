@@ -29,6 +29,7 @@
 #include <io/altium/altium_binary_parser.h>
 #include <io/altium/altium_ascii_parser.h>
 #include <io/altium/altium_parser_utils.h>
+#include <io/altium/altium_props_utils.h>
 #include <io/altium/altium_project_variants.h>
 #include <sch_io/altium/sch_io_altium.h>
 
@@ -145,11 +146,7 @@ static const VECTOR2I GetRelativePosition( const VECTOR2I& aPosition, const SCH_
 
 static COLOR4D GetColorFromInt( int color )
 {
-    int red   = color & 0x0000FF;
-    int green = ( color & 0x00FF00 ) >> 8;
-    int blue  = ( color & 0xFF0000 ) >> 16;
-
-    return COLOR4D().FromCSSRGBA( red, green, blue, 1.0 );
+    return ALTIUM_PROPS_UTILS::ConvertColor( color );
 }
 
 
@@ -397,6 +394,36 @@ void SCH_IO_ALTIUM::fixupSymbolPinNameNumbers( SYMBOL* aSymbol )
 }
 
 
+void SCH_IO_ALTIUM::retainSourceLibrarySymbol( int aIndex, const LIB_SYMBOL& aSymbol )
+{
+    auto component = m_altiumComponents.find( aIndex );
+
+    if( component == m_altiumComponents.end() || component->second.sourcelibraryname.IsEmpty()
+        || component->second.libreference.IsEmpty() )
+    {
+        return;
+    }
+
+    wxString key = aSymbol.GetLibId().Format().wx_str();
+
+    if( !m_importedLibSymbols.contains( key ) )
+        m_importedLibSymbols.emplace( key, std::make_unique<LIB_SYMBOL>( aSymbol ) );
+}
+
+
+std::vector<LIB_SYMBOL*> SCH_IO_ALTIUM::GetImportedCachedLibrarySymbols()
+{
+    std::vector<LIB_SYMBOL*> result;
+
+    result.reserve( m_importedLibSymbols.size() );
+
+    for( const auto& [id, symbol] : m_importedLibSymbols )
+        result.push_back( new LIB_SYMBOL( *symbol ) );
+
+    return result;
+}
+
+
 wxString SCH_IO_ALTIUM::getLibName()
 {
     if( m_libName.IsEmpty() )
@@ -553,6 +580,7 @@ SCH_SHEET* SCH_IO_ALTIUM::LoadSchematicFile( const wxString& aFileName, SCHEMATI
 
     // Importer may be reused so reset per-import state or freed pointers leak into the new hierarchy
     m_parsingFiles.clear();
+    m_importedLibSymbols.clear();
     m_loadedScreens.clear();
     m_missingScreens.clear();
     m_projectDocuments.clear();
@@ -2246,6 +2274,7 @@ void SCH_IO_ALTIUM::ParseFileHeader( const ALTIUM_COMPOUND_FILE& aAltiumSchFile 
 
         fixupSymbolPinNameNumbers( symbol.second );
         fixupSymbolPinNameNumbers( libSymbolIt->second );
+        retainSourceLibrarySymbol( symbol.first, *libSymbolIt->second );
 
         symbol.second->SetLibSymbol( libSymbolIt->second );
     }
@@ -2359,6 +2388,7 @@ void SCH_IO_ALTIUM::ParseASCIISchematic( const wxString& aFileName )
 
         fixupSymbolPinNameNumbers( symbol.second );
         fixupSymbolPinNameNumbers( libSymbolIt->second );
+        retainSourceLibrarySymbol( symbol.first, *libSymbolIt->second );
 
         symbol.second->SetLibSymbol( libSymbolIt->second );
     }
