@@ -710,6 +710,30 @@ BOOST_AUTO_TEST_CASE( Ipc2581VariantPropertySelectsPopulation )
 }
 
 
+BOOST_AUTO_TEST_CASE( Ipc2581VariantPropertySelectsAvlMpn )
+{
+    std::unique_ptr<BOARD> board = LoadBoard( "variant_test/variant_test.kicad_pcb" );
+    BOOST_REQUIRE( board );
+    KI_TEST::SCOPED_TEMP_DIR dir( wxT( "ipc_variant_avl" ) );
+    wxString                 output = wxString( ( dir.Path() / "variant.xml" ).wstring() );
+    JOB_EXPORT_PCB_IPC2581   job;
+    job.m_variantNames = { wxS( "Variant A" ) };
+    job.m_colInternalId = wxS( "Datasheet" );
+    job.m_colMfgPn = wxS( "Datasheet" );
+    job.SetConfiguredOutputPath( output );
+    WX_STRING_REPORTER reporter;
+    BOOST_REQUIRE_MESSAGE( GenerateIpc2581File( job, board.get(), nullptr, &reporter ),
+                           reporter.GetMessages().ToStdString() );
+    wxXmlDocument document;
+    BOOST_REQUIRE( document.Load( output ) );
+    std::vector<wxXmlNode*> mpns;
+    CollectXmlElements( document.GetRoot(), wxS( "AvlMpn" ), mpns );
+
+    BOOST_REQUIRE_EQUAL( mpns.size(), 1 );
+    BOOST_CHECK_EQUAL( mpns.front()->GetAttribute( wxS( "name" ) ), wxString( wxS( "test" ) ) );
+}
+
+
 BOOST_AUTO_TEST_CASE( IpcBackBlindDrillSpanUsesStackOrder )
 {
     std::unique_ptr<BOARD> board = LoadBoard( "issue23451/3Rs_bv.kicad_pcb" );
@@ -2577,6 +2601,32 @@ BOOST_AUTO_TEST_CASE( Ipc2581ComponentAndPartNamesStayInTheirOwnNamespaces )
                 BOOST_CHECK( ValidateXmlWithXsd( path, GetXsdPath( version ) ).IsEmpty() );
         }
     }
+}
+
+
+/**
+ * A control character in a footprint field must not make the XML ill-formed (Issue #26218).
+ */
+BOOST_AUTO_TEST_CASE( ControlCharacterInFieldKeepsXmlWellFormed_Issue26218 )
+{
+    std::unique_ptr<BOARD> board = LoadBoard( "ipc2581/control-char-field.kicad_pcb" );
+    BOOST_REQUIRE( board );
+
+    wxString tempPath = CreateTempFile();
+
+    std::map<std::string, UTF8> props;
+    props["units"] = "mm";
+    props["version"] = "C";
+
+    m_ipc2581Plugin.SaveBoard( tempPath, *board, &props );
+
+    wxXmlDocument doc;
+    BOOST_REQUIRE_MESSAGE( doc.Load( tempPath ), "Exported IPC-2581 XML is not well-formed" );
+
+    std::vector<wxXmlNode*> boms;
+    CollectXmlElements( doc.GetRoot(), wxS( "BomItem" ), boms );
+    BOOST_REQUIRE( !boms.empty() );
+    BOOST_CHECK_EQUAL( boms.front()->GetAttribute( wxS( "description" ) ), wxS( "RES 10K OHM 1%0603" ) );
 }
 
 
