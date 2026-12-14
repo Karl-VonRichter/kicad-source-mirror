@@ -238,12 +238,13 @@ private:
 
         MDW_BACKEND_MANIFEST manifest;
         manifest.backend_id = config.backend_id;
-        manifest.executable_path = wxString::FromUTF8( MDW_GIT_EXECUTABLE );
+        manifest.command = { wxString::FromUTF8( MDW_GIT_EXECUTABLE ) };
 
         MDW_BACKEND_CONTEXT library;
         library.projectPath = aLibrarian.sources->SessionKey( config );
         library.workspaceId = config.name;
         library.locator = config.locator;
+        library.role = kiapi::mdw::BR_LIBRARY_SOURCE;
 
         auto supervisor = std::make_unique<MDW_BACKEND_SUPERVISOR>( manifest, library );
         BOOST_REQUIRE( supervisor->Launch( 8000 ).IsOk() );

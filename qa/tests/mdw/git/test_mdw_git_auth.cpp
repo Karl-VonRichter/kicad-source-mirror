@@ -98,6 +98,45 @@ BOOST_AUTO_TEST_CASE( BackendErrorHidesQuotedRemotes )
 }
 
 
+// A backend decides what a binding may use by its role, so a binding without one is never served
+BOOST_AUTO_TEST_CASE( HelloWithoutARoleIsRefused )
+{
+    SCOPED_DATA_DIR     dataDir;
+    MDW_BACKEND_CONTEXT context;
+    context.role = kiapi::mdw::BR_UNKNOWN;
+
+    MDW_BACKEND_SUPERVISOR supervisor( gitManifest(), context );
+    BOOST_CHECK( supervisor.Launch( 8000 ).message.Contains( wxS( "names no role" ) ) );
+}
+
+
+// A backend of another major may mean anything by the rest of its reply, so none of it is taken
+BOOST_AUTO_TEST_CASE( HandshakeRefusesAnotherMajor )
+{
+    SCOPED_SOCKET_DIR  sockets;
+    MDW_BACKEND_SERVER server;
+    const std::string  url = sockets.Url( "control" );
+
+    server.RegisterHandler<kiapi::mdw::Hello, kiapi::mdw::HelloReply>(
+            []( const kiapi::mdw::Hello&, kiapi::mdw::HelloReply& aReply )
+            {
+                aReply.mutable_protocol_version()->set_major( MDW_PROTOCOL_VERSION_MAJOR + 1 );
+                aReply.mutable_capabilities()->add_groups( kiapi::workspace::CG_LOCKING );
+                return MdwOk();
+            } );
+
+    BOOST_REQUIRE( server.Start( url, 1 ) );
+
+    MDW_BACKEND backend( url, wxEmptyString );
+    BOOST_REQUIRE( backend.Start() );
+
+    MDW_RESULT result = backend.Handshake( kiapi::mdw::Hello(), 8000 );
+
+    BOOST_CHECK( result.error == MDW_ERROR_CODE::PROTOCOL );
+    BOOST_CHECK( !backend.Has( MDW_CAPABILITY_GROUP::LOCKING ) );
+}
+
+
 // A token holding a URL that may carry a credential goes whole, since a cut could leave a host it never named
 BOOST_AUTO_TEST_CASE( ScrubHidesUncertainUrls )
 {
@@ -179,6 +218,7 @@ BOOST_AUTO_TEST_CASE( UnlistedLocksAreKnownFromEvents )
     server.RegisterHandler<kiapi::mdw::Hello, kiapi::mdw::HelloReply>(
             []( const kiapi::mdw::Hello&, kiapi::mdw::HelloReply& aReply )
             {
+                aReply.mutable_protocol_version()->set_major( MDW_PROTOCOL_VERSION_MAJOR );
                 aReply.mutable_capabilities()->add_groups( kiapi::workspace::CG_LOCKING );
                 return MdwOk();
             } );
@@ -198,6 +238,35 @@ BOOST_AUTO_TEST_CASE( UnlistedLocksAreKnownFromEvents )
 }
 
 
+// A reply that overtakes its echo suppresses it, so the local event must name the holder the echo would have
+BOOST_AUTO_TEST_CASE( LocalLockEventNamesItsHolder )
+{
+    auto                  bus = std::make_shared<MDW_EVENT_BUS>();
+    MDW_WORKSPACE_SERVICE service( nullptr, bus, std::make_shared<MDW_LOCK_TRACKER>(),
+                                   std::make_shared<MDW_DIRTY_TRACKER>(), wxS( "project" ), wxS( "carol" ) );
+
+    std::promise<MDW_EVENT> delivered;
+    MDW_SUBSCRIPTION        subscription = bus->Subscribe(
+            [&]( const MDW_EVENT& aEvent )
+            {
+                delivered.set_value( aEvent );
+            } );
+
+    MDW_LOCK_INFO lock;
+    lock.is_locked = true;
+    lock.locked_by_me = true;
+
+    service.ApplyLock( wxS( "board.kicad_sch" ), lock, MDW_EVENT_TYPE::ITEM_LOCKED, wxS( "op-1" ) );
+
+    std::future<MDW_EVENT> event = delivered.get_future();
+    BOOST_REQUIRE( event.wait_for( std::chrono::seconds( 10 ) ) == std::future_status::ready );
+
+    MDW_EVENT locked = event.get();
+    BOOST_REQUIRE( locked.lock );
+    BOOST_CHECK( locked.lock->locked_by_me );
+}
+
+
 // A backend that mints a fresh token for every page must not hold the session worker forever
 BOOST_AUTO_TEST_CASE( EndlessLockPagesEndTheRefresh )
 {
@@ -209,6 +278,7 @@ BOOST_AUTO_TEST_CASE( EndlessLockPagesEndTheRefresh )
     server.RegisterHandler<kiapi::mdw::Hello, kiapi::mdw::HelloReply>(
             []( const kiapi::mdw::Hello&, kiapi::mdw::HelloReply& aReply )
             {
+                aReply.mutable_protocol_version()->set_major( MDW_PROTOCOL_VERSION_MAJOR );
                 aReply.mutable_capabilities()->add_groups( kiapi::workspace::CG_LOCKING );
                 return MdwOk();
             } );
@@ -245,7 +315,7 @@ BOOST_AUTO_TEST_CASE( SourceCheckinSendsItsBase )
     MDW_BACKEND_CONTEXT  context;
 
     manifest.backend_id = wxS( "org.kicad.mdw.qa.realm" );
-    manifest.executable_path = wxString::FromUTF8( MDW_REALM_EXECUTABLE );
+    manifest.command = { wxString::FromUTF8( MDW_REALM_EXECUTABLE ) };
     context.workspaceId = wxS( "realm" );
 
     auto supervisor = std::make_unique<MDW_BACKEND_SUPERVISOR>( manifest, context );
@@ -278,7 +348,7 @@ BOOST_AUTO_TEST_CASE( SourceCheckoutNamesItsPathWhenTheReplyOmitsIt )
     MDW_BACKEND_CONTEXT  context;
 
     manifest.backend_id = wxS( "org.kicad.mdw.qa.realm" );
-    manifest.executable_path = wxString::FromUTF8( MDW_REALM_EXECUTABLE );
+    manifest.command = { wxString::FromUTF8( MDW_REALM_EXECUTABLE ) };
     context.workspaceId = wxS( "realm" );
 
     auto supervisor = std::make_unique<MDW_BACKEND_SUPERVISOR>( manifest, context );
@@ -310,6 +380,7 @@ BOOST_AUTO_TEST_CASE( MissingLocalSourceIsNotSignedIn )
     MDW_BACKEND_CONTEXT library;
     library.workspaceId = wxS( "library" );
     library.locator = wxString::FromUTF8( ( dataDir.Path() / "missing" ).string() );
+    library.role = kiapi::mdw::BR_CONNECTION_TEST;
 
     auto supervisor = std::make_unique<MDW_BACKEND_SUPERVISOR>( gitManifest(), library );
     BOOST_REQUIRE( supervisor->Launch( 8000 ).IsOk() );
@@ -330,7 +401,7 @@ BOOST_AUTO_TEST_CASE( StaleBackendStaysStopped )
     SCOPED_DATA_DIR                 dataDir;
     MDW_BACKEND_MANIFEST            manifest;
     manifest.backend_id = realmBinding().backend_id;
-    manifest.executable_path = wxString::FromUTF8( MDW_REALM_EXECUTABLE );
+    manifest.command = { wxString::FromUTF8( MDW_REALM_EXECUTABLE ) };
 
     MDW_BACKEND_CONTEXT context;
     context.workspaceId = wxS( "stale" );
@@ -362,7 +433,7 @@ BOOST_AUTO_TEST_CASE( LateFailureOfEarlierCallLeavesCheckOnline )
     KI_TEST::SCOPED_PROCESS_ENV_VAR late( wxS( "QA_MDW_LATE_FAILURE" ), wxString::FromUTF8( listing.string() ) );
     MDW_BACKEND_MANIFEST            manifest;
     manifest.backend_id = realmBinding().backend_id;
-    manifest.executable_path = wxString::FromUTF8( MDW_REALM_EXECUTABLE );
+    manifest.command = { wxString::FromUTF8( MDW_REALM_EXECUTABLE ) };
 
     MDW_BACKEND_CONTEXT context;
     context.workspaceId = wxS( "late" );
@@ -415,7 +486,7 @@ BOOST_AUTO_TEST_CASE( LateRefusalOfEarlierCallLeavesCheckOnline )
     KI_TEST::SCOPED_PROCESS_ENV_VAR refusal( wxS( "QA_MDW_LATE_REFUSAL" ), wxString::FromUTF8( release.string() ) );
     MDW_BACKEND_MANIFEST            manifest;
     manifest.backend_id = realmBinding().backend_id;
-    manifest.executable_path = wxString::FromUTF8( MDW_REALM_EXECUTABLE );
+    manifest.command = { wxString::FromUTF8( MDW_REALM_EXECUTABLE ) };
 
     MDW_BACKEND_CONTEXT context;
     context.workspaceId = wxS( "refused" );
@@ -471,7 +542,7 @@ BOOST_AUTO_TEST_CASE( LateSuccessOfEarlierCheckLeavesRefusalShown )
     KI_TEST::SCOPED_PROCESS_ENV_VAR held( wxS( "QA_MDW_CHECK_HOLD" ), wxString::FromUTF8( hold.string() ) );
     MDW_BACKEND_MANIFEST            manifest;
     manifest.backend_id = realmBinding().backend_id;
-    manifest.executable_path = wxString::FromUTF8( MDW_REALM_EXECUTABLE );
+    manifest.command = { wxString::FromUTF8( MDW_REALM_EXECUTABLE ) };
 
     MDW_BACKEND_CONTEXT context;
     context.workspaceId = wxS( "held" );
@@ -530,7 +601,7 @@ BOOST_AUTO_TEST_CASE( FailureSentBeforeProbeLoginLeavesLoginOnline )
     KI_TEST::SCOPED_PROCESS_ENV_VAR race( wxS( "QA_MDW_RELOGIN_RACE" ), wxString::FromUTF8( checking.string() ) );
     MDW_BACKEND_MANIFEST            manifest;
     manifest.backend_id = realmBinding().backend_id;
-    manifest.executable_path = wxString::FromUTF8( MDW_REALM_EXECUTABLE );
+    manifest.command = { wxString::FromUTF8( MDW_REALM_EXECUTABLE ) };
 
     MDW_BACKEND_CONTEXT context;
     context.workspaceId = wxS( "relogin" );

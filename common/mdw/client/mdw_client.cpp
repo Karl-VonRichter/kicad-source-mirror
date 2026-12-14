@@ -158,7 +158,7 @@ bool MDW_CLIENT::BindsGitRemote( const MDW_PROJECT_BINDING& aBinding )
     MDW_FRAMEWORK_LEASE         fw = framework();
     const MDW_BACKEND_MANIFEST* manifest = fw ? fw->Registry().Find( aBinding.backend_id ) : nullptr;
 
-    return manifest && manifest->binding_source == MDW_BINDING_SOURCE::GIT_REMOTE;
+    return manifest && manifest->binding_source == MDW_BINDING_SOURCE::LOCAL_REPOSITORY;
 }
 
 
@@ -361,7 +361,8 @@ std::vector<std::shared_ptr<MDW_SOURCE>> MDW_CLIENT::LibrarySources() const
         return sources;
 
     for( const IMPL::LIBRARY_SOURCE& entry : connect )
-        fw->EnsureSessionAsync( entry.key, entry.binding, CONNECT_TIMEOUT_MS, entry.account );
+        fw->EnsureSessionAsync( entry.key, entry.binding, CONNECT_TIMEOUT_MS, entry.account, wxEmptyString,
+                                kiapi::mdw::BR_LIBRARY_SOURCE );
 
     return sources;
 }

@@ -78,9 +78,8 @@ enum class MDW_REVISION_KIND
     CHECKIN  = 1,
     RELEASE  = 2,          ///< Approved; an attempt still awaiting approval is RELEASE_PENDING
     BASELINE = 3,
-    WORKING  = 4,          ///< Planned or in progress, holding no released data yet
-    RELEASE_PENDING  = 5,
-    RELEASE_REJECTED = 6   ///< Refused or withdrawn; it never released data
+    RELEASE_PENDING  = 4,
+    RELEASE_REJECTED = 5   ///< Refused or withdrawn; it never released data
 };
 
 /// How a source's items reach the disk. Numbering matches kiapi.workspace.CheckinModel.
@@ -140,13 +139,21 @@ struct MDW_HOST_KEY
     bool operator==( const MDW_HOST_KEY& aOther ) const = default;
 };
 
+/// What a credential field holds. A field of unknown kind is a secret
+enum class MDW_AUTH_FIELD_KIND
+{
+    TEXT,
+    SECRET,
+    KEY_FILE
+};
+
 /// One field of a credential form
 struct MDW_AUTH_FIELD
 {
-    wxString field_id;
-    wxString display_name;
-    bool     secret = false;
-    bool     required = false;
+    wxString            field_id;
+    wxString            display_name;
+    MDW_AUTH_FIELD_KIND kind = MDW_AUTH_FIELD_KIND::SECRET;
+    bool                required = false;
 };
 
 /// The credential form to ask the user to fill in

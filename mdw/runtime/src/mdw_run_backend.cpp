@@ -102,8 +102,18 @@ void MDW_BACKEND_SERVER::registerBuiltins()
     RegisterHandler<mdw::Hello, mdw::HelloReply>(
             [this]( const mdw::Hello& aReq, mdw::HelloReply& aReply )
             {
-                if( aReq.protocol_version().major() != MDW_PROTOCOL_VERSION_MAJOR )
-                    return MdwFail( kiapi::workspace::WE_PROTOCOL, "Protocol major mismatch" );
+                const kiapi::workspace::Version& peer = aReq.protocol_version();
+
+                if( peer.major() != MDW_PROTOCOL_VERSION_MAJOR )
+                {
+                    return MdwFail( kiapi::workspace::WE_PROTOCOL,
+                                    "Protocol " + std::to_string( peer.major() ) + "." + std::to_string( peer.minor() )
+                                            + " does not match " + std::to_string( MDW_PROTOCOL_VERSION_MAJOR ) + "."
+                                            + std::to_string( MDW_PROTOCOL_VERSION_MINOR ) );
+                }
+
+                if( aReq.workspace().role() == mdw::BR_UNKNOWN )
+                    return MdwFail( kiapi::workspace::WE_INVALID_PARAMETER, "The workspace binding names no role" );
 
                 kiapi::workspace::WorkspaceError accepted = acceptHello( aReq );
 

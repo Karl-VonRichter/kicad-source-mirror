@@ -18,6 +18,7 @@
  */
 
 #include "mdw_git_library_fixture.h"
+#include "mdw_git_test_utils.h"
 
 #include <api/mdw/backend_base.pb.h>
 #include <api/mdw/backend_lifecycle.pb.h>
@@ -29,6 +30,7 @@
 #include <git/git_library_members.h>
 #include <git/kigit_symbol_split.h>
 #include <mdw/client/mdw_op.h>
+#include <mdw_runtime/mdw_file_io.h>
 #include <widgets/mdw_part_controller.h>
 #include <mdw_git_repo.h>
 
@@ -646,7 +648,7 @@ mdw::UpdateSharedLibrariesReply answerWhole( const MDW_GIT_LIBRARIAN&           
         resolution->set_theirs_revision_id( conflict.theirs_revision_id.utf8_string() );
         resolution->set_merged( aWhole );
         resolution->set_ours_token( conflict.ours_token.utf8_string() );
-        resolution->set_whole_file_of( KIGIT::BlobDigest( aBuiltFrom ) );
+        resolution->set_whole_file_of( MdwFileDigest( aBuiltFrom ) );
     }
 
     MDW_RESULT result = aLibrarian.backend->CallSync( request, reply, 30000 );
@@ -1308,7 +1310,7 @@ mdw::CheckInSharedLibraryRequest checkInWhole( const MDW_GIT_LIBRARIAN& aLibrari
 
     for( const std::string& file : aWhole )
         ( *request.mutable_whole_files() )[file] =
-                KIGIT::BlobDigest( MDW_GIT_LIBRARY_FIXTURE::ReadFile( aLibrarian.Copy() / file ) );
+                MdwFileDigest( MDW_GIT_LIBRARY_FIXTURE::ReadFile( aLibrarian.Copy() / file ) );
 
     return request;
 }
@@ -1462,7 +1464,7 @@ BOOST_FIXTURE_TEST_CASE( LibraryListsReformattedFileAsOneRow, REFORMATTED_ICS )
     BOOST_REQUIRE_EQUAL( listed.changes.size(), 1u );
     BOOST_CHECK_EQUAL( listed.changes[0].relative_path, wxString::FromUTF8( ICS ) );
     BOOST_CHECK_EQUAL( listed.changes[0].format_digest,
-                       wxString::FromUTF8( KIGIT::BlobDigest( ReadFile( m_reformatted ) ) ) );
+                       wxString::FromUTF8( MdwFileDigest( ReadFile( m_reformatted ) ) ) );
 
     MDW_LIBRARY_CHECKIN_RESULT checkedIn = MDW_SETUP::CheckInLibraryCopy(
             *m_alice.sources, m_alice.source, *m_alice.sources->Copy( marker ), listed.changes, wxS( "Adopt" ) );
@@ -1726,6 +1728,23 @@ BOOST_FIXTURE_TEST_CASE( CommentCannotNameAReformattedMember, ONE_LIBRARIAN )
     request.set_idempotency_id( "spoofed-reformat" );
 
     BOOST_CHECK( m_alice.backend->CallSync( request, reply, 30000 ).error == MDW_ERROR_CODE::INVALID_PARAMETER );
+}
+
+
+// A check-in that names nothing is refused rather than read as every change
+BOOST_FIXTURE_TEST_CASE( CheckInWithNoScopeIsRefused, ONE_LIBRARIAN )
+{
+    edit( m_alice.Copy() / LIBRARY, "Inductor", "Inductor, 10uH" );
+
+    mdw::CheckInSharedLibraryRequest request = checkInWhole( m_alice, {} );
+    mdw::CheckInSharedLibraryReply   reply;
+
+    BOOST_CHECK( m_alice.backend->CallSync( request, reply, 30000 ).error == MDW_ERROR_CODE::INVALID_PARAMETER );
+
+    request.set_all_changed( true );
+    request.set_idempotency_id( "all-changed" );
+    BOOST_REQUIRE( m_alice.backend->CallSync( request, reply, 30000 ).IsOk() );
+    BOOST_CHECK( headText( m_alice.Copy(), LIBRARY ).find( "Inductor, 10uH" ) != std::string::npos );
 }
 
 
@@ -2154,6 +2173,23 @@ BOOST_FIXTURE_TEST_CASE( AnsweredPartKeepsLineEndings, MDW_GIT_LIBRARY_FIXTURE )
 }
 
 
+// A member checkout names the claim it took, even when the tracking ref that other reads use is not written
+BOOST_FIXTURE_TEST_CASE( MemberCheckoutCarriesTheClaimTaken, ONE_LIBRARIAN )
+{
+    holdTrackingRef( m_alice.Copy() / ".git", L );
+
+    mdw::CheckoutRequest checkout;
+    mdw::CheckoutReply   reply;
+    checkout.set_item_id( L );
+    checkout.set_lock( true );
+    checkout.set_idempotency_id( "claim-" + L );
+
+    MDW_RESULT result = m_alice.backend->CallSync( checkout, reply, 30000 );
+    BOOST_REQUIRE_MESSAGE( result.IsOk(), result.message );
+    BOOST_CHECK( reply.item().lock().locked_by_me() );
+}
+
+
 // A claim git cannot enforce can be broken with a reason, and the holder hears who broke it and why
 BOOST_FIXTURE_TEST_CASE( AdvisoryClaimBrokenWithReasonIsAnnouncedToHolder, TWO_LIBRARIANS )
 {
@@ -2162,12 +2198,14 @@ BOOST_FIXTURE_TEST_CASE( AdvisoryClaimBrokenWithReasonIsAnnouncedToHolder, TWO_L
     // Bob restarts, so his backend asks the remote instead of answering from the claims his set-up read
     Reconnect( m_bob );
 
-    mdw::GetLockInfoRequest query;
-    mdw::GetLockInfoReply   held;
-    query.set_item_id( L );
+    mdw::ListLocksRequest query;
+    mdw::ListLocksReply   reply;
 
-    MDW_RESULT result = m_bob.backend->CallSync( query, held, 30000 );
+    MDW_RESULT result = m_bob.backend->CallSync( query, reply, 30000 );
     BOOST_REQUIRE_MESSAGE( result.IsOk(), result.message );
+    BOOST_REQUIRE_EQUAL( reply.locks_size(), 1 );
+
+    const mdw::ItemLock& held = reply.locks( 0 );
     BOOST_REQUIRE( held.lock().is_locked() );
     BOOST_CHECK( held.lock().advisory() );
     BOOST_CHECK( held.lock().lock_timestamp_unix() != 0 );
@@ -2220,14 +2258,12 @@ BOOST_FIXTURE_TEST_CASE( AdvisoryClaimBrokenWithReasonIsAnnouncedToHolder, TWO_L
                                          return unlocked.has_value();
                                      } ) );
 
-    nlohmann::json payload = nlohmann::json::parse( unlocked->payload.utf8_string(), nullptr, false );
-
-    BOOST_REQUIRE( payload.is_object() );
-    BOOST_CHECK_EQUAL( payload.value( "owner_display_name", "" ), "alice" );
-    BOOST_CHECK_EQUAL( payload.value( "released_by", "" ), "bob" );
-    BOOST_CHECK_EQUAL( payload.value( "reason", "" ), "left company" );
-    BOOST_CHECK( payload.value( "locked_by_me", false ) );
-    BOOST_CHECK( !payload.value( "released_by_me", true ) );
+    BOOST_REQUIRE( unlocked->lock && unlocked->release );
+    BOOST_CHECK_EQUAL( unlocked->lock->owner_display_name, wxS( "alice" ) );
+    BOOST_CHECK( unlocked->lock->locked_by_me );
+    BOOST_CHECK_EQUAL( unlocked->release->released_by, wxS( "bob" ) );
+    BOOST_CHECK_EQUAL( unlocked->release->reason, wxS( "left company" ) );
+    BOOST_CHECK( !unlocked->release->released_by_me );
 }
 
 
