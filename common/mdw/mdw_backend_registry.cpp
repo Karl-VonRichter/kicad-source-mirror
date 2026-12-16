@@ -43,13 +43,13 @@
 
 #include <nlohmann/json.hpp>
 
-#include <api/workspace/workspace_types.pb.h>
+#include <kicad/mdw/types.pb.h>
 #include <mdw_runtime/mdw_backend_server.h>
+#include <mdw_runtime/mdw_file_io.h>
 
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <optional>
 
@@ -171,14 +171,35 @@ bool parseManifest( const nlohmann::json& aRoot, const wxString& aDir, MDW_BACKE
 
     for( const nlohmann::json& hint : aRoot.value( "capability_hints", nlohmann::json::array() ) )
     {
-        kiapi::workspace::CapabilityGroup group = kiapi::workspace::CG_UNKNOWN;
+        kicad::mdw::CapabilityGroup group = kicad::mdw::CG_UNKNOWN;
 
         // A group a newer protocol added is skipped like an unknown key
-        if( kiapi::workspace::CapabilityGroup_Parse( "CG_" + hint.get<std::string>(), &group )
-            && group != kiapi::workspace::CG_UNKNOWN )
+        if( kicad::mdw::CapabilityGroup_Parse( "CG_" + hint.get<std::string>(), &group )
+            && group != kicad::mdw::CG_UNKNOWN )
         {
             aManifest.capability_hints.insert( MdwFromProto( group ) );
         }
+    }
+
+    // value() throws on a key of the wrong type, which reports the manifest
+    const nlohmann::json authFields =
+            aRoot.value( "auth", nlohmann::json::object() ).value( "fields", nlohmann::json::array() );
+
+    for( const nlohmann::json& entry : authFields )
+    {
+        const std::string fieldId = entry.value( "id", std::string() );
+        const std::string kindName = entry.value( "kind", std::string() );
+
+        if( fieldId.empty() || kindName.empty() )
+            return fail( wxS( "auth field without an id and a kind" ) );
+
+        kicad::mdw::AuthFieldKind kind = kicad::mdw::AFK_UNKNOWN;
+
+        // A kind a newer protocol added stays UNKNOWN, and is skipped like an unknown key
+        kicad::mdw::AuthFieldKind_Parse( "AFK_" + kindName, &kind );
+
+        if( kind != kicad::mdw::AFK_UNKNOWN )
+            aManifest.auth_fields.push_back( { wxString::FromUTF8( fieldId ), wxEmptyString, MdwFromProto( kind ) } );
     }
 
     if( !aRoot.contains( "binding" ) )
@@ -187,17 +208,25 @@ bool parseManifest( const nlohmann::json& aRoot, const wxString& aDir, MDW_BACKE
     const nlohmann::json& binding = aRoot["binding"];
     const std::string     kind = binding.value( "kind", std::string() );
 
-    if( kind == "local_repository" )
-    {
-        aManifest.binding_source = MDW_BINDING_SOURCE::LOCAL_REPOSITORY;
-    }
-    else if( kind != "fields" )
-    {
+    if( kind != "local_repository" && kind != "fields" )
         return fail( wxString::Format( wxS( "binding kind '%s'" ), wxString::FromUTF8( kind ) ) );
-    }
+
+    aManifest.binds_project_repository = kind == "local_repository";
 
     aManifest.binding_search = binding.value( "search", false );
     aManifest.binding_target_param = wxString::FromUTF8( binding.value( "target_param", std::string() ) );
+    aManifest.per_project_login = binding.value( "per_project_login", false );
+    aManifest.items_are_relative_paths = binding.value( "items_are_relative_paths", false );
+
+    const std::string scheme = binding.value( "server_scheme", std::string() );
+    const bool        isScheme = !scheme.empty() && scheme.front() >= 'a' && scheme.front() <= 'z'
+                          && scheme.find_first_not_of( "abcdefghijklmnopqrstuvwxyz0123456789+.-" ) == std::string::npos;
+
+    // It replaces a locator's scheme, so anything else would garble the server's address
+    if( binding.contains( "server_scheme" ) && !isScheme )
+        return fail( wxString::Format( wxS( "binding server_scheme '%s'" ), wxString::FromUTF8( scheme ) ) );
+
+    aManifest.server_scheme = wxString::FromUTF8( scheme );
 
     std::vector<MDW_BINDING_FIELD> fields;
 
@@ -226,12 +255,12 @@ bool readManifest( const wxString& aFile, MDW_BACKEND_MANIFEST& aManifest, wxStr
     // The backend starts in the manifest's folder, so a relative one would be read twice
     file.MakeAbsolute();
 
-    std::ifstream stream( file.GetFullPath().fn_str() );
+    std::optional<std::string> text = MDW_ReadFile( ToFsPath( file.GetFullPath() ) );
 
-    // A stream that did not open fails to parse
+    // A file that cannot be read fails to parse
     try
     {
-        if( !parseManifest( nlohmann::json::parse( stream ), file.GetPath(), aManifest, aReason ) )
+        if( !parseManifest( nlohmann::json::parse( text.value_or( "" ) ), file.GetPath(), aManifest, aReason ) )
             return false;
     }
     catch( const nlohmann::json::exception& e )

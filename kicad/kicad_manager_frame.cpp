@@ -1374,12 +1374,12 @@ void KICAD_MANAGER_FRAME::OnCompareProjectBranches( wxCommandEvent& event )
     // libgit2 is not safe for concurrent use of one repository, so read the refs under the git
     // action lock. If a background operation holds it, fall back to HEAD.
     if( KIGIT::ACTION_LOCK lock = gitCommon->TryLockActionLocal(); lock.owns_lock() )
-        refs = KIGIT::CompareBranchRefs( repo );
+        refs = KIGIT::CompareBranchRefs( *gitCommon );
 
     if( refs.empty() )
         refs.push_back( wxS( "HEAD" ) );
 
-    DIALOG_GIT_MR_REVIEW dlg( this, gitCommon.get(), refs );
+    DIALOG_GIT_MR_REVIEW dlg( this, gitCommon, refs );
     dlg.ShowModal();
 }
 

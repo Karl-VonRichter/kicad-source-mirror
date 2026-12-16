@@ -71,16 +71,30 @@ struct MDW_BACKEND_MANIFEST
     /// Where the backend starts, the manifest's folder, so a script argument may be relative to it
     wxString working_dir;
 
+    /// The sign-in form's ids and kinds, to lay out a dialog before any session. Its AuthChallenge decides the rest
+    std::vector<MDW_AUTH_FIELD> auth_fields;
+
     /// The binding fields the backend needs. Empty means none, and unset means a manifest that does not say
     std::optional<std::vector<MDW_BINDING_FIELD>> binding_fields;
 
-    MDW_BINDING_SOURCE binding_source = MDW_BINDING_SOURCE::NONE;
+    /// The binding is the project's own repository, so there is no locator to type
+    bool binds_project_repository = false;
 
     /// The backend answers FindBindingTargetsRequest, so a binding can be picked from a list
     bool binding_search = false;
 
     /// The locator query key that picks the binding target, which is no part of the source's identity
     wxString binding_target_param;
+
+    /// The scheme the server a locator names is reached by, in place of the locator's own unless that is http or
+    /// https. Empty reads it as written
+    wxString server_scheme;
+
+    /// The login name is kept with each project, not shared by every project on the server
+    bool per_project_login = false;
+
+    /// A project file's item id is its path under the bound folder
+    bool items_are_relative_paths = false;
 };
 
 

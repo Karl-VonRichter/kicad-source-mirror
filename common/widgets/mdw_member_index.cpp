@@ -103,7 +103,9 @@ MdwTeamLibrary( bool aEnabled, const MDW_LIBRARY_SOURCES& aSources,
 }
 
 
-bool MdwSaveNeedsCheckIn( const std::shared_ptr<MDW_SOURCE>& aSource )
+/// True when a save into a team library copy from aSource, null without a session, stays on this machine until it
+/// is checked in. Only a logged-in source that takes no check-ins or has a lifecycle to release through says no.
+static bool MdwSaveNeedsCheckIn( const std::shared_ptr<MDW_SOURCE>& aSource )
 {
     // Capabilities are known only once logged in, and an offline edit is the one most in need of the warning
     if( !aSource || aSource->Info().connection.phase != MDW_CONNECTION::ONLINE )
@@ -274,7 +276,7 @@ std::optional<MDW_PART_FACTS> MdwListedFacts( const MDW_LIBRARY_LISTING& aListin
 
     if( !aListing.members )
     {
-        facts.statuses.push_back( kiapi::mdw::PPS_UNVERIFIED );
+        facts.statuses.push_back( kicad::mdw::PPS_UNVERIFIED );
         facts.message = _( "Its library is not loaded yet" );
         return facts;
     }
@@ -283,7 +285,7 @@ std::optional<MDW_PART_FACTS> MdwListedFacts( const MDW_LIBRARY_LISTING& aListin
 
     if( entry == aListing.members->end() )
     {
-        facts.statuses.push_back( kiapi::mdw::PPS_UNKNOWN );
+        facts.statuses.push_back( kicad::mdw::PPS_UNKNOWN );
         facts.message = _( "Not checked in" );
         return facts;
     }
@@ -300,7 +302,7 @@ std::optional<MDW_PART_FACTS> MdwListedFacts( const MDW_LIBRARY_LISTING& aListin
 
     const MDW_MEMBER_VERDICT verdict = MdwWeighMember( views, aDigest.utf8_string() );
 
-    if( aDigest.IsEmpty() && verdict.statuses.front() == kiapi::mdw::PPS_UNKNOWN )
+    if( aDigest.IsEmpty() && verdict.statuses.front() == kicad::mdw::PPS_UNKNOWN )
         facts.message = _( "The placed part has no content fingerprint, so it cannot be compared" );
 
     if( !releases.empty() )
@@ -348,11 +350,11 @@ std::optional<MDW_PART_FACTS> MdwListedLatestFacts( const MDW_LIBRARY_LISTING& a
 bool MdwReleaseNeedsConfirmation( const MDW_PART_FACTS& aFacts )
 {
     return std::ranges::any_of( aFacts.statuses,
-                                []( kiapi::mdw::PlacedPartStatus aStatus )
+                                []( kicad::mdw::PlacedPartStatus aStatus )
                                 {
-                                    return aStatus == kiapi::mdw::PPS_NEVER_RELEASED
-                                           || aStatus == kiapi::mdw::PPS_UNVERIFIED
-                                           || aStatus == kiapi::mdw::PPS_UNKNOWN;
+                                    return aStatus == kicad::mdw::PPS_NEVER_RELEASED
+                                           || aStatus == kicad::mdw::PPS_UNVERIFIED
+                                           || aStatus == kicad::mdw::PPS_UNKNOWN;
                                 } );
 }
 
@@ -425,7 +427,7 @@ std::optional<MDW_PART_FACTS> MDW_MEMBER_INDEX::Facts( MDW_LIBRARY_TYPE aType, c
 
 wxString MDW_MEMBER_INDEX::StateName( const MDW_CAPABILITIES& aCapabilities, const MDW_LIFECYCLE_STATE& aState )
 {
-    for( const kiapi::workspace::CustomState& state : aCapabilities.custom_states )
+    for( const kicad::mdw::CustomState& state : aCapabilities.custom_states )
     {
         if( !aState.state_id.IsEmpty() && state.state_id() == aState.state_id.utf8_string() )
             return wxString::FromUTF8( state.display_name() );

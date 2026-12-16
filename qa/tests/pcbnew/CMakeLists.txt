@@ -102,6 +102,7 @@ set( QA_PCBNEW_SRCS
     test_issue25521.cpp
     test_issue25621_via_flashing_contact_layer.cpp
     test_issue25650_collinear_arc.cpp
+    test_issue26015.cpp
     test_fp_lib_load_save.cpp
     test_io_mgr.cpp
     test_ellipse_roundtrip.cpp
@@ -181,6 +182,7 @@ set( QA_PCBNEW_SRCS
     test_pns_tuning_path_through_pad.cpp
     test_pns_diff_pair_tuning_width.cpp
     test_pns_via_layer_span.cpp
+    test_pns_rule_sizes.cpp
     test_variant.cpp
     test_text_variable_resolution.cpp
     test_zone.cpp

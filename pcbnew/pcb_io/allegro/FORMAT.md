@@ -117,7 +117,7 @@ have 24 descriptors starting at offset 0x60.
 
 | Pos | Field               | Contents | Notes |
 |-----|---------------------|----------|-------|
-| 0   | m_LL_0x04           | 0x04 net assignments | Usually empty. Assignments are reached per net through NET.m_Assignment instead. |
+| 0   | m_LL_0x04_Unassigned | 0x04 net assignments | Holds assignments for items on no net. Empty when the board has no such items. Assignments on a net are reached through NET.m_Assignment instead.
 | 1   | m_LL_0x06           | 0x06 component definitions | |
 | 2   | m_LL_0x0C           | 0x0C pin definitions | |
 | 3   | m_LL_Shapes         | 0x28 shapes | |
@@ -157,7 +157,7 @@ have 24 descriptors starting at offset 0x60.
 | 0x0A | BLK_0x0A_DRC            | DRC error marker                     |
 | 0x0C | BLK_0x0C                | Pin definition                       |
 | 0x0D | BLK_0x0D_PAD            | Pad geometry and placement           |
-| 0x0E | BLK_0x0E                | Shape/fill segment                   |
+| 0x0E | BLK_0x0E                | Filled rectangle shape               |
 | 0x0F | BLK_0x0F                | Function slot reference              |
 | 0x10 | BLK_0x10                | Function instance reference          |
 | 0x11 | BLK_0x11                | Pin name                             |
@@ -176,7 +176,7 @@ have 24 descriptors starting at offset 0x60.
 | 0x21 | BLK_0x21                | Headered block (rules, stackup)      |
 | 0x22 | BLK_0x22                | Unknown                              |
 | 0x23 | BLK_0x23_RATLINE        | Ratsnest line                        |
-| 0x24 | BLK_0x24_RECT           | Rectangle shape                      |
+| 0x24 | BLK_0x24_RECT           | Unfilled rectangle shape             |
 | 0x26 | BLK_0x26                | Group indirection (groups, fills)    |
 | 0x27 | BLK_0x27                | Constraint manager cross-ref table   |
 | 0x28 | BLK_0x28_SHAPE          | Polygon shape (zones, fills, pads)   |

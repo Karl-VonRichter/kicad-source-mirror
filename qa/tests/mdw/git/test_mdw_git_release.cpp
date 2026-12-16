@@ -20,11 +20,11 @@
 #include "mdw_git_library_fixture.h"
 #include "mdw_git_test_utils.h"
 
-#include <api/mdw/backend_base.pb.h>
-#include <api/mdw/backend_lifecycle.pb.h>
-#include <api/mdw/backend_locking.pb.h>
-#include <api/mdw/backend_revisions.pb.h>
-#include <api/mdw/backend_shared_libs.pb.h>
+#include <kicad/mdw/backend_base.pb.h>
+#include <kicad/mdw/backend_lifecycle.pb.h>
+#include <kicad/mdw/backend_locking.pb.h>
+#include <kicad/mdw/backend_revisions.pb.h>
+#include <kicad/mdw/backend_shared_libs.pb.h>
 #include <diff_merge/kicad_diff_types.h>
 #include <gestfich.h>
 #include <git/git_library_members.h>
@@ -35,6 +35,8 @@
 #include <mdw_git_repo.h>
 
 #include <json_common.h>
+
+#include <wx/scopeguard.h>
 
 #include <algorithm>
 #include <condition_variable>
@@ -47,8 +49,10 @@
 #include <string>
 #include <thread>
 
+#include <sys/stat.h>
+
 namespace fs = std::filesystem;
-namespace mdw = kiapi::mdw;
+namespace mdw = kicad::mdw;
 
 
 namespace
@@ -98,8 +102,8 @@ std::string lineEnds( const std::string& aText, const std::string& aEnd )
 
 void checkIn( const MDW_GIT_LIBRARIAN& aLibrarian, const std::string& aId, const std::string& aIdempotency )
 {
-    const kiapi::workspace::WorkspaceError error = tryCheckIn( aLibrarian, aId, aIdempotency );
-    BOOST_REQUIRE_MESSAGE( error.code() == kiapi::workspace::WE_OK, error.message() );
+    const kicad::mdw::WorkspaceError error = tryCheckIn( aLibrarian, aId, aIdempotency );
+    BOOST_REQUIRE_MESSAGE( error.code() == kicad::mdw::WE_OK, error.message() );
 }
 
 
@@ -495,7 +499,7 @@ BOOST_FIXTURE_TEST_CASE( StaleCheckInIsCopyBehind, TWO_LIBRARIANS )
 
     const std::string head = m_alice.Head();
 
-    BOOST_CHECK_EQUAL( tryCheckIn( m_alice, C, "alice-filters" ).code(), kiapi::workspace::WE_COPY_BEHIND );
+    BOOST_CHECK_EQUAL( tryCheckIn( m_alice, C, "alice-filters" ).code(), kicad::mdw::WE_COPY_BEHIND );
     BOOST_CHECK_EQUAL( m_alice.Head(), head );
     BOOST_CHECK( listedChange( m_alice, C ) == mdw::CT_MODIFIED );
 }
@@ -845,7 +849,7 @@ BOOST_FIXTURE_TEST_CASE( StaleFootprintCheckInIsCopyBehind, TWO_LIBRARIANS )
 
     const std::string head = m_alice.Head();
 
-    BOOST_CHECK_EQUAL( tryCheckIn( m_alice, axial, "alice-pad" ).code(), kiapi::workspace::WE_COPY_BEHIND );
+    BOOST_CHECK_EQUAL( tryCheckIn( m_alice, axial, "alice-pad" ).code(), kicad::mdw::WE_COPY_BEHIND );
     BOOST_CHECK_EQUAL( m_alice.Head(), head );
     BOOST_CHECK( listedChange( m_alice, axial ) == mdw::CT_MODIFIED );
 }
@@ -860,9 +864,9 @@ BOOST_FIXTURE_TEST_CASE( CheckInOverTeammateEditNamesTheTeammate, TWO_LIBRARIANS
     edit( m_alice.Copy() / LIBRARY, L_KEYWORDS, "inductor coil" );
 
     const std::string                      head = m_alice.Head();
-    const kiapi::workspace::WorkspaceError refused = tryCheckIn( m_alice, L, "alice-keywords" );
+    const kicad::mdw::WorkspaceError refused = tryCheckIn( m_alice, L, "alice-keywords" );
 
-    BOOST_CHECK_EQUAL( refused.code(), kiapi::workspace::WE_VERSION_CONFLICT );
+    BOOST_CHECK_EQUAL( refused.code(), kicad::mdw::WE_VERSION_CONFLICT );
     BOOST_CHECK_MESSAGE( refused.message().find( "bob" ) != std::string::npos, refused.message() );
     BOOST_CHECK_EQUAL( m_alice.Head(), head );
     BOOST_CHECK( Upstream( LIBRARY ).find( "\"inductor coil\"" ) == std::string::npos );
@@ -880,7 +884,7 @@ BOOST_FIXTURE_TEST_CASE( CheckInOfAMemberReleasedSinceIsDenied, TWO_LIBRARIANS )
 
     const std::string head = m_alice.Head();
 
-    BOOST_CHECK_EQUAL( tryCheckIn( m_alice, L, "alice-keywords" ).code(), kiapi::workspace::WE_PERMISSION_DENIED );
+    BOOST_CHECK_EQUAL( tryCheckIn( m_alice, L, "alice-keywords" ).code(), kicad::mdw::WE_PERMISSION_DENIED );
     BOOST_CHECK_EQUAL( m_alice.Head(), head );
     BOOST_CHECK( listedChange( m_alice, L ) == mdw::CT_MODIFIED );
 }
@@ -906,16 +910,16 @@ BOOST_FIXTURE_TEST_CASE( ObsoleteStateTagIsReadBack, TWO_LIBRARIANS )
 
     result = m_alice.backend->CallSync( request, reply, 30000 );
     BOOST_REQUIRE_MESSAGE( result.IsOk(), result.message );
-    BOOST_CHECK( reply.state().category() == kiapi::workspace::LC_RESTRICTED );
+    BOOST_CHECK( reply.state().category() == kicad::mdw::LC_RESTRICTED );
 
     m_bob.SyncOk();
 
     std::map<std::string, mdw::LibraryMember> members = listMembers( *m_bob.backend );
 
     BOOST_CHECK_EQUAL( members[C].state().state_id(), "obsolete" );
-    BOOST_CHECK( members[C].state().category() == kiapi::workspace::LC_RESTRICTED );
+    BOOST_CHECK( members[C].state().category() == kicad::mdw::LC_RESTRICTED );
     BOOST_CHECK_EQUAL( members[C].revision_label(), "1" );
-    BOOST_CHECK( members[L].state().category() == kiapi::workspace::LC_EDITABLE );
+    BOOST_CHECK( members[L].state().category() == kicad::mdw::LC_EDITABLE );
 
     mdw::GetAvailableTransitionsRequest available;
     mdw::GetAvailableTransitionsReply   transitions;
@@ -926,7 +930,7 @@ BOOST_FIXTURE_TEST_CASE( ObsoleteStateTagIsReadBack, TWO_LIBRARIANS )
 
     std::set<std::string> targets;
 
-    for( const kiapi::workspace::LifecycleTransition& transition : transitions.transitions() )
+    for( const kicad::mdw::LifecycleTransition& transition : transitions.transitions() )
         targets.insert( transition.target_state_id() );
 
     BOOST_CHECK( targets == std::set<std::string>( { "released", "not_for_new_designs" } ) );
@@ -1086,7 +1090,7 @@ BOOST_FIXTURE_TEST_CASE( UnknownStateReadsAsRestricted, STATE_TAGGED )
 
     const mdw::LibraryMember member = listMembers( *m_alice.backend ).at( C );
 
-    BOOST_CHECK( member.state().category() == kiapi::workspace::LC_RESTRICTED );
+    BOOST_CHECK( member.state().category() == kicad::mdw::LC_RESTRICTED );
     BOOST_CHECK_EQUAL( member.state().state_id(), "unknown" );
 }
 
@@ -1635,7 +1639,7 @@ BOOST_FIXTURE_TEST_CASE( FormatUpgradeKeepsRevisionsAndReleases, TWO_LIBRARIANS 
     BOOST_CHECK_EQUAL( after[C].version(), before[C].version() );
     BOOST_CHECK_EQUAL( after[L].version(), before[L].version() );
     BOOST_CHECK_EQUAL( after[C].revision_label(), "1" );
-    BOOST_CHECK( after[C].state().category() == kiapi::workspace::LC_RELEASED );
+    BOOST_CHECK( after[C].state().category() == kicad::mdw::LC_RELEASED );
 
     edit( m_bob.Copy() / LIBRARY, "Inductor", "Inductor EDITED" );
 
@@ -1812,7 +1816,7 @@ BOOST_FIXTURE_TEST_CASE( WholeFileCheckInKeepsAReformattedRelease, ONE_LIBRARIAN
 
     BOOST_CHECK_EQUAL( reply.skipped_files_size(), 0 );
     BOOST_CHECK( headHolds( m_alice.Copy(), LIBRARY, file ) );
-    BOOST_CHECK( listMembers( *m_alice.backend )[C].state().category() == kiapi::workspace::LC_RELEASED );
+    BOOST_CHECK( listMembers( *m_alice.backend )[C].state().category() == kicad::mdw::LC_RELEASED );
 }
 
 
@@ -2018,7 +2022,7 @@ BOOST_FIXTURE_TEST_CASE( CheckInRefusesAPartInANewerFormat, ONE_LIBRARIAN )
                    fs::copy_options::overwrite_existing );
     edit( m_alice.Copy() / LIBRARY, "Inductor", "Inductor, 10uH" );
 
-    BOOST_CHECK( tryCheckIn( m_alice, L, "newer-format" ).code() == kiapi::workspace::WE_NOT_SUPPORTED );
+    BOOST_CHECK( tryCheckIn( m_alice, L, "newer-format" ).code() == kicad::mdw::WE_NOT_SUPPORTED );
     BOOST_CHECK( headHolds( m_alice.Copy(), LIBRARY, Seed() / LIBRARY ) );
 }
 
@@ -2095,6 +2099,45 @@ BOOST_FIXTURE_TEST_CASE( SavedBackPartMatchesAcrossLineEndings, MDW_GIT_LIBRARY_
 }
 
 
+#ifndef _WIN32
+// A copy folder that cannot be searched hides the member's file, which must not read as deleted here
+BOOST_FIXTURE_TEST_CASE( UnsearchableCopyIsNotADeletion, ONE_LIBRARIAN )
+{
+    const mdw::LibraryMember member = listMembers( *m_alice.backend ).at( L );
+    const fs::path           locked = m_temp.Path() / "locked";
+    const wxString           folder = m_temp.CreateChildDirStr( wxS( "sides" ) );
+    MDW_UPDATE_CONFLICT      conflict;
+
+    conflict.item.item_id = wxString::FromUTF8( L );
+    conflict.theirs_revision_id = wxString::FromUTF8( member.version() );
+    conflict.relative_path = wxString::FromUTF8( LIBRARY );
+    conflict.name = wxString::FromUTF8( member.name() );
+
+    fs::create_directory( locked );
+    fs::copy_file( m_alice.Copy() / LIBRARY, locked / LIBRARY );
+    fs::permissions( locked, fs::perms::none );
+
+    // Restored however the call ends, or the fixture could not remove the folder
+    wxON_BLOCK_EXIT2( chmod, locked.c_str(), 0700 );
+
+    std::error_code                 ec;
+    const bool                      searchable = fs::exists( locked / LIBRARY, ec ) || !ec;
+    const MDW_CONFLICT_SIDES_RESULT sides =
+            MDW_SETUP::ConflictSides( m_alice.source, FromFsPath( locked ), { conflict }, folder );
+
+    // Root searches any folder, so nothing is hidden
+    if( searchable )
+    {
+        BOOST_TEST_MESSAGE( "Folder still searchable, skipped" );
+        return;
+    }
+
+    BOOST_CHECK( sides.result.error == MDW_ERROR_CODE::PERMISSION_DENIED );
+    BOOST_CHECK_EQUAL( sides.result.message, FromFsPath( locked / LIBRARY ) );
+}
+#endif
+
+
 // Cancelling an edited revision puts the release back over the saved edit, keeping the file's other parts as saved.
 // A save made while the release downloads is newer than what the user gave up, so it stays
 BOOST_FIXTURE_TEST_CASE( RestoredPartIsItsReleaseAmongSavedEdits, ONE_LIBRARIAN )
@@ -2150,6 +2193,60 @@ BOOST_FIXTURE_TEST_CASE( RestoredPartIsItsReleaseAmongSavedEdits, ONE_LIBRARIAN 
 
     BOOST_REQUIRE_MESSAGE( restored.IsOk(), restored.message );
     BOOST_CHECK( ReadFile( file ) == expected );
+}
+
+
+// A release that downloads but cannot be read must not be written over the edited part
+BOOST_FIXTURE_TEST_CASE( UnreadableReleaseIsNotRestored, ONE_LIBRARIAN )
+{
+    const fs::path            file = m_alice.Copy() / LIBRARY;
+    mdw::ReleaseRevisionReply released;
+
+    edit( file, "Inductor", "Inductor, 10uH" );
+    MDW_RESULT result = release( *m_alice.backend, file, L, "", "v1:inductor-10u", released );
+    BOOST_REQUIRE_MESSAGE( result.IsOk(), result.message );
+
+    edit( file, "Inductor, 10uH", "Inductor, 22uH" );
+
+    const std::string before = ReadFile( file );
+    MDW_PART_TARGET   target;
+    target.source = m_alice.source;
+    target.item = MDW_ITEM_REF{ wxString::FromUTF8( L ), wxString(), m_alice.source->Info().locator };
+    target.localPath = FromFsPath( file );
+    target.listed = MDW_MEMBER_ENTRY();
+    target.listed->member.name = wxS( "L" );
+
+    // The download lands in a temporary folder, kept here so the test can find it
+    const wxString                  temp = m_temp.CreateChildDirStr( wxS( "tmp" ) );
+    KI_TEST::SCOPED_PROCESS_ENV_VAR tmpdir( wxS( "TMPDIR" ), temp );
+    KI_TEST::SCOPED_PROCESS_ENV_VAR tmp( wxS( "TMP" ), temp );
+    KI_TEST::SCOPED_PROCESS_ENV_VAR tempVar( wxS( "TEMP" ), temp );
+
+    bool injected = false;
+
+    auto unreadable = [&]()
+    {
+        for( const fs::directory_entry& folder : fs::directory_iterator( ToFsPath( temp ) ) )
+        {
+            if( folder.is_directory() && fs::remove( folder.path() / LIBRARY ) )
+                injected = fs::create_directory( folder.path() / LIBRARY );
+        }
+
+        return true;
+    };
+
+    MDW_RESULT restored =
+            MdwSync<MDW_NONE>(
+                    [&]( MDW_DONE<MDW_NONE> aDone )
+                    {
+                        return MdwRestorePart( target, wxString::FromUTF8( released.revision().revision_id() ),
+                                               unreadable, nullptr, std::move( aDone ) );
+                    } )
+                    .first;
+
+    BOOST_REQUIRE( injected );
+    BOOST_CHECK( restored.error == MDW_ERROR_CODE::INTERNAL );
+    BOOST_CHECK( ReadFile( file ) == before );
 }
 
 
