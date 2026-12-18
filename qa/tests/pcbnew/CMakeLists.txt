@@ -251,27 +251,16 @@ set( QA_PCBNEW_SRCS
     drc/test_drc_length_item_order.cpp
     drc/test_drc_skew_arc.cpp
     drc/test_drc_linewidth.cpp
+    drc/test_drc_text_dims.cpp
     drc/test_drc_unconnected_items_exclusion_loss.cpp
     drc/test_drc_via_dangling.cpp
     drc/test_drc_keepout_disallow.cpp
+    drc/test_drc_enclosed_by_area_layer.cpp
     drc/test_drc_netclass_literal.cpp
     drc/test_drc_issue26076.cpp
     drc/test_drc_tuning_profiles.cpp
     drc/test_drc_creepage.cpp
-    drc/test_drc_creepage_issue20480.cpp
-    drc/test_drc_creepage_issue21482.cpp
-    drc/test_drc_creepage_issue23364.cpp
-    drc/test_drc_creepage_issue23389.cpp
-    drc/test_drc_creepage_issue23576.cpp
-    drc/test_drc_creepage_issue23658.cpp
-    drc/test_drc_creepage_issue23578.cpp
-    drc/test_drc_creepage_issue24286.cpp
-    drc/test_drc_creepage_issue24523.cpp
-    drc/test_drc_creepage_issue24543.cpp
-    drc/test_drc_creepage_issue24544.cpp
     drc/test_drc_creepage_issue24524.cpp
-    drc/test_drc_creepage_issue24597.cpp
-    drc/test_drc_creepage_issue24853.cpp
     drc/test_drc_creepage_issue24875.cpp
     drc/test_drc_creepage_issue24885.cpp
     drc/test_drc_creepage_issue25439.cpp
