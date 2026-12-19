@@ -314,7 +314,7 @@ public:
                             const wxString& variantName ) const override
     {
         if( const ASSOCIATED_FOOTPRINT* active = activeAssociatedFootprint( symbol, sheetPath, variantName ) )
-            return wxAny( active->m_FootprintLibId.Format() );
+            return wxAny( active->m_FootprintLibId.GetUniStringLibId() );
 
         return wxAny( wxEmptyString );
     }
@@ -2391,6 +2391,9 @@ const wxString SCH_SYMBOL::GetValue( const SCH_SHEET_PATH* aInstance, RESOLUTION
         auto resolve =
                 [&]( const wxString& aText ) -> wxString
                 {
+                    if( aContext == RAW_VALUE )
+                        return aText;
+
                     int depth = 0;
 
                     std::function<bool( wxString* )> resolver =
@@ -3418,19 +3421,16 @@ bool SCH_SYMBOL::ResolveTextVar( const SCH_SHEET_PATH* aPath, wxString* token, c
         }
         else
         {
+            for( const SCH_PIN* pin : GetPins( aPath ) )
+                pinsToSearch.push_back( pin );
+
             if( altSymbol )
             {
-                for( SCH_PIN* pin : altSymbol->GetGraphicalPins( GetUnitSelection( aPath ), ALL_BODY_STYLES ) )
-                    pinsToSearch.push_back( pin );
-
                 for( SCH_PIN* pin : altSymbol->GetGraphicalPins( ALL_UNITS, ALL_BODY_STYLES ) )
                     secondaryPinsToSearch.push_back( pin );
             }
             else
             {
-                for( const SCH_PIN* pin : GetPins( aPath ) )
-                    pinsToSearch.push_back( pin );
-
                 for( SCH_PIN* pin : GetAllLibPins() )
                     secondaryPinsToSearch.push_back( pin );
             }

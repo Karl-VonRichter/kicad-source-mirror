@@ -42,6 +42,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <set>
 
 #include <core/utf8.h>
 
@@ -94,6 +95,124 @@ BOOST_AUTO_TEST_CASE( GerberDrillBoardDefaultsCreateProtectionFiles )
     BOOST_CHECK_EQUAL( CountContaining( created, wxT( "-tenting-" ) ), 1 );
     BOOST_CHECK_EQUAL( CountContaining( created, wxT( "-tenting-front.gbr" ) ), 1 );
     BOOST_CHECK( frontTenting.find( "TF,FileFunction,Other,Tenting-Front" ) != std::string::npos );
+}
+
+
+// Plating belongs to TF.FileFunction, so only the bare Gerber drill functions may appear
+static std::set<std::string> ExcellonToolFunctions( const char* aBoard )
+{
+    std::unique_ptr<BOARD> board = KI_TEST::RequireBoardFromPcbnewQAData( aBoard );
+
+    KI_TEST::SCOPED_TEMP_DIR dir( wxT( "excellon_tool_attributes" ) );
+    EXCELLON_WRITER          excellon( board.get() );
+    excellon.SetOptions( false, false, VECTOR2I( 0, 0 ), false );
+    excellon.SetFormat( true );
+    BOOST_REQUIRE( excellon.CreateDrillandMapFilesSet( dir.PathStr(), true, false, nullptr ) );
+
+    const std::set<std::string> allowed = { "ViaDrill", "BackDrill", "ComponentDrill", "ComponentDrill,PressFit",
+                                            "CastellatedDrill", "MechanicalDrill" };
+    const std::string           prefix = "; #@! TA.AperFunction,";
+    std::set<std::string>       found;
+
+    for( const wxString& name : excellon.GetCreatedFiles() )
+    {
+        if( !name.EndsWith( wxT( ".drl" ) ) )
+            continue;
+
+        std::ifstream stream( std::filesystem::path( name.ToStdString() ), std::ios::binary );
+        std::string   line;
+
+        while( std::getline( stream, line ) )
+        {
+            if( line.rfind( prefix, 0 ) != 0 )
+                continue;
+
+            while( !line.empty() && ( line.back() == '\r' || line.back() == '\n' ) )
+                line.pop_back();
+
+            std::string function = line.substr( prefix.size() );
+            BOOST_CHECK_MESSAGE( allowed.count( function ), "Unexpected tool function " << function );
+            found.insert( function );
+        }
+    }
+
+    return found;
+}
+
+
+BOOST_AUTO_TEST_CASE( ExcellonToolAttributesUseGerberDrillFunctions )
+{
+    std::set<std::string> roles = ExcellonToolFunctions( "odbpp/pad_roles.kicad_pcb" );
+
+    BOOST_CHECK( roles.count( "ViaDrill" ) );
+    BOOST_CHECK( roles.count( "ComponentDrill" ) );
+    BOOST_CHECK( roles.count( "ComponentDrill,PressFit" ) );
+    BOOST_CHECK( roles.count( "MechanicalDrill" ) );
+
+    BOOST_CHECK( ExcellonToolFunctions( "issue19325/issue19325.kicad_pcb" ).count( "CastellatedDrill" ) );
+    BOOST_CHECK( ExcellonToolFunctions( "odbpp/pad_backdrill.kicad_pcb" ).count( "BackDrill" ) );
+}
+
+
+BOOST_AUTO_TEST_CASE( GerberPadBackdrillUsesBackDrillFunction )
+{
+    std::unique_ptr<BOARD> board = KI_TEST::RequireBoardFromPcbnewQAData( "odbpp/pad_backdrill.kicad_pcb" );
+
+    KI_TEST::SCOPED_TEMP_DIR dir( wxT( "gerber_pad_backdrill" ) );
+    std::vector<wxString>    created = ExportGerberDrill( *board, dir );
+    bool                     found = false;
+
+    for( const wxString& name : created )
+    {
+        if( !name.Contains( wxT( "Backdrill" ) ) || !name.EndsWith( wxT( "-drl.gbr" ) ) )
+            continue;
+
+        std::ifstream stream( std::filesystem::path( name.ToStdString() ), std::ios::binary );
+        std::string   contents( std::istreambuf_iterator<char>{ stream }, std::istreambuf_iterator<char>{} );
+
+        found = true;
+        BOOST_CHECK( contents.find( "TA.AperFunction,BackDrill" ) != std::string::npos );
+        BOOST_CHECK( contents.find( "TA.AperFunction,ComponentDrill" ) == std::string::npos );
+    }
+
+    BOOST_CHECK( found );
+}
+
+
+BOOST_AUTO_TEST_CASE( GerberNpthHolesUseMechanicalDrillFunction )
+{
+    std::unique_ptr<BOARD> board = KI_TEST::RequireBoardFromPcbnewQAData( "odbpp/pad_roles.kicad_pcb" );
+
+    KI_TEST::SCOPED_TEMP_DIR dir( wxT( "gerber_npth_mechanical" ) );
+    std::vector<wxString>    created = ExportGerberDrill( *board, dir );
+    bool                     found = false;
+
+    for( const wxString& name : created )
+    {
+        if( !name.Contains( wxT( "NPTH" ) ) || !name.EndsWith( wxT( "-drl.gbr" ) ) )
+            continue;
+
+        std::ifstream stream( std::filesystem::path( name.ToStdString() ), std::ios::binary );
+        std::string   contents( std::istreambuf_iterator<char>{ stream }, std::istreambuf_iterator<char>{} );
+
+        found = true;
+        BOOST_CHECK( contents.find( "TA.AperFunction,MechanicalDrill" ) != std::string::npos );
+        BOOST_CHECK( contents.find( "TA.AperFunction,ComponentDrill" ) == std::string::npos );
+
+        // pad_roles has one NPTH slot among its round NPTH holes
+        const std::string slotComment = "G04 aperture for slot hole*";
+        size_t            slotCount = 0;
+
+        for( size_t pos = contents.find( slotComment ); pos != std::string::npos;
+             pos = contents.find( slotComment, pos + 1 ) )
+        {
+            slotCount++;
+        }
+
+        BOOST_CHECK_EQUAL( slotCount, 1U );
+    }
+
+    BOOST_CHECK( found );
 }
 
 
@@ -169,12 +288,7 @@ BOOST_AUTO_TEST_CASE( BackdrillCamOutputs )
     BOOST_CHECK( excellonContents.Contains( wxT( "post-machining" ) ) );
 
     wxFileName layerPairFile( tempDir.PathStr(), wxT( "backdrill_board-front-in3-backdrill.drl" ) );
-    BOOST_REQUIRE( layerPairFile.FileExists() );
-
-    wxFFile layerPairStream( layerPairFile.GetFullPath(), wxT( "rb" ) );
-    wxString layerPairContents;
-    BOOST_REQUIRE( layerPairStream.ReadAll( &layerPairContents ) );
-    BOOST_CHECK( layerPairContents.Contains( wxT( "; backdrill" ) ) );
+    BOOST_CHECK( !layerPairFile.FileExists() );
 
     wxFileName pthFile( tempDir.PathStr(), wxT( "backdrill_board-PTH.drl" ) );
     BOOST_REQUIRE( pthFile.FileExists() );
@@ -199,13 +313,7 @@ BOOST_AUTO_TEST_CASE( BackdrillCamOutputs )
     BOOST_CHECK( gerberContents.Contains( wxT( "%TF.FileFunction,NonPlated,1,4,Blind,Drill*%" ) ) );
 
     wxFileName gerberLayerPairFile( tempDir.PathStr(), wxT( "backdrill_board-front-in3-backdrill-drl.gbr" ) );
-    BOOST_REQUIRE( gerberLayerPairFile.FileExists() );
-
-    wxFFile gerberLayerPairStream( gerberLayerPairFile.GetFullPath(), wxT( "rb" ) );
-    wxString gerberLayerPairContents;
-    BOOST_REQUIRE( gerberLayerPairStream.ReadAll( &gerberLayerPairContents ) );
-    BOOST_CHECK( gerberLayerPairContents.Contains( wxT( "%TF.FileFunction,NonPlated,1,4,Blind,Drill*%" ) ) );
-    BOOST_CHECK( gerberLayerPairContents.Contains( wxT( "%TA.AperFunction,BackDrill*%" ) ) );
+    BOOST_CHECK( !gerberLayerPairFile.FileExists() );
 
     wxFileName odbRoot( tempDir.PathStr(), wxEmptyString );
     odbRoot.AppendDir( wxT( "odb_out" ) );
@@ -246,9 +354,7 @@ BOOST_AUTO_TEST_CASE( BackdrillCamOutputs )
     matrixStream.Close();
     toolsStream.Close();
     gerberStream.Close();
-    gerberLayerPairStream.Close();
     excellonStream.Close();
-    layerPairStream.Close();
     pthStream.Close();
 }
 
