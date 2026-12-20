@@ -80,6 +80,7 @@
 #include <api/api_pcb_utils.h>
 #include <properties/property.h>
 #include <properties/property_mgr.h>
+#include <connectivity/connectivity_data.h>
 
 
 class PCB_FOOTPRINT_FIELD_PROPERTY : public PROPERTY_BASE
@@ -2059,6 +2060,9 @@ void FOOTPRINT::Add( BOARD_ITEM* aBoardItem, ADD_MODE aMode, bool aSkipConnectiv
     if( BOARD* board = GetBoard(); board && board->IsItemIndexedById( this ) )
     {
         board->CacheItemSubtreeById( *aBoardItem );
+
+        if( !aSkipConnectivity )
+            board->GetConnectivity()->Add( aBoardItem );
 
         // A pad arriving here never passes through BOARD::Add, so this is the only chance to
         // invalidate the drill caches
