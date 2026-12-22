@@ -545,6 +545,8 @@ LSET PCB_SHAPE::GetLayerSet() const
 
 void PCB_SHAPE::SetLayerSet( const LSET& aLayerSet )
 {
+    SetHasSolderMask( false );
+
     aLayerSet.RunOnLayers(
             [&]( PCB_LAYER_ID layer )
             {
@@ -1443,6 +1445,15 @@ bool PCB_SHAPE::LibraryPolyMatchesBoard() const
 
     transformPolyVertices( rebaked, fp->GetTransform(), false );
     return samePolyShape( rebaked, GetPolyShape() );
+}
+
+
+void PCB_SHAPE::SyncLibPolyFromBoard()
+{
+    if( m_shape != SHAPE_T::POLY || m_libShape != SHAPE_T::POLY || !transformFp() || LibraryPolyMatchesBoard() )
+        return;
+
+    syncLibCoords();
 }
 
 
