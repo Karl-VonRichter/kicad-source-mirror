@@ -522,7 +522,8 @@ HANDLER_RESULT<Empty> API_HANDLER_PCB::handleSaveCopyOfDocument(
     if( aCtx.Request.has_options() )
         includeProject = aCtx.Request.options().include_project();
 
-    if( !pcbContext()->SavePcbCopy( boardPath.GetFullPath(), includeProject, /* aHeadless = */ true ) )
+    if( !pcbContext()->SavePcbCopy( boardPath.GetFullPath(), includeProject,
+                                    /* aHeadless = */ true, aCtx.Request.options().overwrite() ) )
     {
         ApiResponseStatus e;
         e.set_status( ApiStatusCode::AS_INTERNAL_ERROR );
@@ -738,7 +739,7 @@ HANDLER_RESULT<GetItemsResponse> API_HANDLER_PCB::handleGetItems( const HANDLER_
             continue;
 
         google::protobuf::Any itemBuf;
-        item->Serialize( itemBuf );
+        SerializeApiItem( *item, itemBuf, aCtx.ActiveCapabilities );
         response.mutable_items()->Add( std::move( itemBuf ) );
     }
 
@@ -1248,7 +1249,8 @@ HANDLER_RESULT<BoardDesignRulesResponse> API_HANDLER_PCB::handleSetBoardDesignRu
 
     onModified();
 
-    HANDLER_CONTEXT<GetBoardDesignRules> getCtx = { aCtx.ClientName, GetBoardDesignRules() };
+    HANDLER_CONTEXT<GetBoardDesignRules> getCtx = { aCtx.ClientName, GetBoardDesignRules(),
+                                                    aCtx.ActiveCapabilities };
     *getCtx.Request.mutable_board() = aCtx.Request.board();
 
     return handleGetBoardDesignRules( getCtx );
@@ -1436,7 +1438,8 @@ HANDLER_RESULT<CustomRulesResponse> API_HANDLER_PCB::handleSetCustomDesignRules(
 
     file.Close();
 
-    HANDLER_CONTEXT<GetCustomDesignRules> getCtx = { aCtx.ClientName, GetCustomDesignRules() };
+    HANDLER_CONTEXT<GetCustomDesignRules> getCtx = { aCtx.ClientName, GetCustomDesignRules(),
+                                                     aCtx.ActiveCapabilities };
     *getCtx.Request.mutable_board() = aCtx.Request.board();
     return handleGetCustomDesignRules( getCtx );
 }
@@ -3745,7 +3748,7 @@ API_HANDLER_PCB::handlePlaceFootprintFromLibrary( const HANDLER_CONTEXT<PlaceFoo
 
     PlaceFromLibraryResponse response;
     response.mutable_header()->CopyFrom( aCtx.Request.header() );
-    placed->Serialize( *response.mutable_item() );
+    SerializeApiItem( *placed, *response.mutable_item(), aCtx.ActiveCapabilities );
 
     return response;
 }

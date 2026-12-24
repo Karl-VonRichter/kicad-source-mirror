@@ -54,6 +54,8 @@
 #include <pcb_dimension.h>
 #include <zone.h>
 
+#include <eda_item.h>
+
 
 std::unique_ptr<BOARD_ITEM> CreateGeneratorForType( const wxString& aGeneratorType, BOARD_ITEM_CONTAINER* aContainer )
 {
@@ -66,6 +68,33 @@ std::unique_ptr<BOARD_ITEM> CreateGeneratorForType( const wxString& aGeneratorTy
         generator->SetParent( aContainer );
 
     return std::unique_ptr<BOARD_ITEM>( generator );
+}
+
+
+static bool footprintLocalCoordinatesActive( const kiapi::common::API_CAPABILITY_SET& aActiveCapabilities )
+{
+    return aActiveCapabilities.contains(
+            kiapi::common::capabilities::ApiCapability::AC_FOOTPRINT_DEFINITION_LOCAL_COORDINATES );
+}
+
+
+void SerializeApiItem( const EDA_ITEM& aItem, google::protobuf::Any& aOutput,
+                       const kiapi::common::API_CAPABILITY_SET& aActiveCapabilities )
+{
+    if( const FOOTPRINT* footprint = dynamic_cast<const FOOTPRINT*>( &aItem ) )
+        footprint->Serialize( aOutput, footprintLocalCoordinatesActive( aActiveCapabilities ) );
+    else
+        aItem.Serialize( aOutput );
+}
+
+
+bool DeserializeApiItem( EDA_ITEM& aItem, const google::protobuf::Any& aInput,
+                         const kiapi::common::API_CAPABILITY_SET& aActiveCapabilities )
+{
+    if( FOOTPRINT* footprint = dynamic_cast<FOOTPRINT*>( &aItem ) )
+        return footprint->Deserialize( aInput, footprintLocalCoordinatesActive( aActiveCapabilities ) );
+
+    return aItem.Deserialize( aInput );
 }
 
 
