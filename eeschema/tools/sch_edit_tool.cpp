@@ -2296,7 +2296,7 @@ int SCH_EDIT_TOOL::RepeatDrawItem( const TOOL_EVENT& aEvent )
             SCH_SHEET_PATH* currentSheet = &m_frame->GetCurrentSheet();
             SCH_SHEET*      sheet = static_cast<SCH_SHEET*>( newItem );
 
-            if( m_frame->CheckSheetForRecursion( sheet, currentSheet ) )
+            if( sheet->HasSchematicFile() && m_frame->CheckSheetForRecursion( sheet, currentSheet ) )
             {
                 // Clear out the filename so that the user can pick a new one
                 const wxString originalFileName = sheet->GetFileName();
@@ -3453,6 +3453,10 @@ int SCH_EDIT_TOOL::ChangeTextType( const TOOL_EVENT& aEvent )
                             return local_txt;
                     };
 
+            SCH_COLLECTOR collector;
+            collector.Collect( m_frame->GetScreen(), { SCH_PIN_T, SCH_SHEET_PIN_T }, item->GetPosition() );
+            bool connectedToPin = collector.GetCount() > 0;
+
             switch( convertTo )
             {
             case SCH_LABEL_T:
@@ -3464,7 +3468,8 @@ int SCH_EDIT_TOOL::ChangeTextType( const TOOL_EVENT& aEvent )
                 new_label->SetSpinStyle( spinStyle );
                 new_label->SetHyperlink( href );
 
-                if( item->Type() == SCH_GLOBAL_LABEL_T || item->Type() == SCH_HIER_LABEL_T )
+                if( ( item->Type() == SCH_GLOBAL_LABEL_T || item->Type() == SCH_HIER_LABEL_T )
+                    && !connectedToPin )
                 {
                     if( static_cast<SCH_LABEL_BASE*>( item )->GetSpinStyle() == SPIN_STYLE::SPIN::UP )
                         new_label->MirrorVertically( position.y );
@@ -3489,7 +3494,7 @@ int SCH_EDIT_TOOL::ChangeTextType( const TOOL_EVENT& aEvent )
                 new_label->SetSpinStyle( spinStyle );
                 new_label->SetHyperlink( href );
 
-                if( item->Type() == SCH_LABEL_T )
+                if( item->Type() == SCH_LABEL_T && !connectedToPin )
                 {
                     if( static_cast<SCH_LABEL_BASE*>( item )->GetSpinStyle() == SPIN_STYLE::SPIN::UP )
                         new_label->MirrorVertically( position.y );
@@ -3514,7 +3519,7 @@ int SCH_EDIT_TOOL::ChangeTextType( const TOOL_EVENT& aEvent )
                 new_label->SetSpinStyle( spinStyle );
                 new_label->SetHyperlink( href );
 
-                if( item->Type() == SCH_LABEL_T )
+                if( item->Type() == SCH_LABEL_T && !connectedToPin )
                 {
                     if( static_cast<SCH_LABEL_BASE*>( item )->GetSpinStyle() == SPIN_STYLE::SPIN::UP )
                         new_label->MirrorVertically( position.y );
@@ -3653,15 +3658,23 @@ int SCH_EDIT_TOOL::ChangeTextType( const TOOL_EVENT& aEvent )
                                } );
             }
 
-            if( selected )
-                m_toolMgr->RunAction<EDA_ITEM*>( ACTIONS::unselectItem, item );
-
             m_frame->RemoveFromScreen( item, m_frame->GetScreen() );
 
             if( commit->GetStatus( item, m_frame->GetScreen() ) == CHT_ADD )
+            {
+                if( selected )
+                    m_toolMgr->RunAction<EDA_ITEM*>( ACTIONS::unselectItem, item );
+
                 commit->Unstage( item, m_frame->GetScreen() );
+            }
             else
+            {
                 commit->Removed( item, m_frame->GetScreen() );
+
+                // Removed() restores pre-edit flags, selection included
+                if( selected )
+                    m_toolMgr->RunAction<EDA_ITEM*>( ACTIONS::unselectItem, item );
+            }
 
             m_frame->AddToScreen( newtext, m_frame->GetScreen() );
             commit->Added( newtext, m_frame->GetScreen() );
@@ -3807,6 +3820,13 @@ int SCH_EDIT_TOOL::EditPageNumber( const TOOL_EVENT& aEvent )
         return 0;
 
     SCH_SHEET* sheet = (SCH_SHEET*) selection.Front();
+
+    if( sheet && !sheet->HasSchematicFile() )
+    {
+        m_frame->ShowInfoBarMsg( _( "This sheet has no schematic file. Set a file name before "
+                                    "setting its page number." ) );
+        return 0;
+    }
 
     SCH_SHEET_PATH instance = m_frame->GetCurrentSheet();
 

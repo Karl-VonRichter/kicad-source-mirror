@@ -2812,7 +2812,7 @@ void SCHEMATIC::CleanUp( SCH_COMMIT* aCommit, SCH_SCREEN* aScreen )
                     else
                         aScreen->Remove( aItem );
 
-                    aCommit->RemovedForCleanup( aItem, aScreen );
+                    aCommit->Removed( aItem, aScreen );
 
                     if( aItem->Type() == SCH_LINE_T && generatedLines.erase( static_cast<SCH_LINE*>( aItem ) )
                         && !aCommit->GetStatus( aItem, aScreen ) )
@@ -2823,8 +2823,12 @@ void SCHEMATIC::CleanUp( SCH_COMMIT* aCommit, SCH_SCREEN* aScreen )
                 }
             };
 
+    // An item whose deletion is still pending in the commit is already gone as far as cleanup goes
     for( SCH_ITEM* item : aScreen->Items().OfType( SCH_JUNCTION_T ) )
     {
+        if( aCommit->IsRemoved( item, aScreen ) )
+            continue;
+
         if( !aScreen->IsExplicitJunctionAllowed( item->GetPosition() ) )
         {
             if( item->IsSelected() || item->HasFlag( SELECTED_BY_DRAG ) )
@@ -2840,7 +2844,10 @@ void SCHEMATIC::CleanUp( SCH_COMMIT* aCommit, SCH_SCREEN* aScreen )
         remove_item( item );
 
     for( SCH_ITEM* item : aScreen->Items().OfType( SCH_NO_CONNECT_T ) )
-        ncs.push_back( static_cast<SCH_NO_CONNECT*>( item ) );
+    {
+        if( !aCommit->IsRemoved( item, aScreen ) )
+            ncs.push_back( static_cast<SCH_NO_CONNECT*>( item ) );
+    }
 
     alg::for_all_pairs( junctions.begin(), junctions.end(),
                         [&]( SCH_JUNCTION* aFirst, SCH_JUNCTION* aSecond )
@@ -2902,6 +2909,9 @@ void SCHEMATIC::CleanUp( SCH_COMMIT* aCommit, SCH_SCREEN* aScreen )
 
         for( SCH_ITEM* item : aScreen->Items().OfType( SCH_LINE_T ) )
         {
+            if( aCommit->IsRemoved( item, aScreen ) )
+                continue;
+
             if( item->GetLayer() == LAYER_WIRE || item->GetLayer() == LAYER_BUS )
                 lines.push_back( static_cast<SCH_LINE*>( item ) );
         }
@@ -3484,6 +3494,49 @@ wxFileName SCHEMATIC::TopLevelSheetFile( const TOP_LEVEL_SHEET_INFO& aSheet, con
         fn.SetExt( FILEEXT::LegacySchematicFileExtension );
 
     return fn;
+}
+
+
+std::vector<TOP_LEVEL_SHEET_INFO> SCHEMATIC::UnresolvedTopLevelSheets() const
+{
+    std::vector<TOP_LEVEL_SHEET_INFO> unresolved;
+
+    if( !m_project )
+        return unresolved;
+
+    wxString           projectPath = m_project->GetProjectPath();
+    std::set<wxString> loadedFiles;
+
+    for( const SCH_SHEET* sheet : m_topLevelSheets )
+    {
+        if( !sheet->GetScreen() )
+            continue;
+
+        wxFileName loadedFn( sheet->GetScreen()->GetFileName() );
+        loadedFn.MakeAbsolute( projectPath );
+        loadedFiles.insert( loadedFn.GetFullPath() );
+    }
+
+    // What loaded is the test, not what is on disk, so a new project's first sheet counts too
+    const auto resolves = [&]( const TOP_LEVEL_SHEET_INFO& aInfo )
+    {
+        // A legacy project lists the KiCad name but keeps the file under the legacy extension
+        for( bool legacy : { false, true } )
+        {
+            if( loadedFiles.contains( TopLevelSheetFile( aInfo, projectPath, legacy ).GetFullPath() ) )
+                return true;
+        }
+
+        return false;
+    };
+
+    for( const TOP_LEVEL_SHEET_INFO& info : m_project->GetProjectFile().GetTopLevelSheets() )
+    {
+        if( !resolves( info ) )
+            unresolved.push_back( info );
+    }
+
+    return unresolved;
 }
 
 

@@ -4268,6 +4268,10 @@ PCB_SHAPE* PCB_IO_KICAD_SEXPR_PARSER::parsePCB_SHAPE( BOARD_ITEM* aParent )
         while( (token = NextTok() ) != T_RIGHT )
             parseOutlinePoints( outline );
 
+        // Normalize outline points, but keep A B A because two points are too few to save
+        if( outline.PointCount() > 3 )
+            outline.SetClosed( true );
+
         break;
     }
 
@@ -5130,6 +5134,9 @@ void PCB_IO_KICAD_SEXPR_PARSER::parseTextBoxContent( PCB_TEXTBOX* aTextBox )
 
             while( (token = NextTok() ) != T_RIGHT )
                 parseOutlinePoints( aTextBox->GetPolyShape().Outline( 0 ) );
+
+            // Normalize outline points
+            aTextBox->GetPolyShape().Outline( 0 ).SetClosed( true );
 
             break;
 
@@ -9667,6 +9674,14 @@ void PCB_IO_KICAD_SEXPR_PARSER::parseViastack( PCB_VIA* aVia )
 
 ZONE* PCB_IO_KICAD_SEXPR_PARSER::parseZONE( BOARD_ITEM_CONTAINER* aParent )
 {
+    // Note to anyone refactoring this in the future: the zone parser handles all kinds of zones
+    // (copper, graphical, and rule area).  The separation between these in the *formatter* has
+    // not always been very clean.  For example, rule areas were written out with irrelevant
+    // properties for copper zones until KiCad 11.  So, for compatibility, look to how this
+    // parser works rather than the current state of the formatter.  The irrelevant properties
+    // need to still parse as valid even if they are then discarded.
+    // See for example: https://gitlab.com/kicad/code/kicad/-/work_items/26368
+
     wxCHECK_MSG( CurTok() == T_zone, nullptr,
                  wxT( "Cannot parse " ) + GetTokenString( CurTok() ) + wxT( " as ZONE." ) );
 
@@ -10314,6 +10329,9 @@ ZONE* PCB_IO_KICAD_SEXPR_PARSER::parseZONE( BOARD_ITEM_CONTAINER* aParent )
                     parseOutlinePoints( chain );
 
                 NeedRIGHT();
+
+                // Normalize outline points
+                chain.SetClosed( true );
 
                 addedFilledPolygons |= !poly.IsEmpty();
             }
