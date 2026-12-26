@@ -145,6 +145,7 @@ set( QA_EESCHEMA_SRCS
     test_issue18119_bus_hierarchy.cpp
     test_issue18299_bus_member_rename.cpp
     test_issue23840_bus_group_to_vector.cpp
+    test_issue25634_bus_group_prefix.cpp
     test_issue19951_directive_label_coincident.cpp
     test_issue20173_paste_subsheet.cpp
     test_issue21401_paste_pin_numbers.cpp
@@ -177,6 +178,7 @@ set( QA_EESCHEMA_SRCS
     test_issue24915_job_variant_fields.cpp
     test_issue24943_variant_unit_sync.cpp
     test_issue25119_bom_netlist_variant.cpp
+    test_issue25868_cli_variant_symbol_libs.cpp
     test_issue25198_multi_top_level_plot.cpp
     test_job_export_sch_plot_path.cpp
     test_issue25869_variant_lib_symbols.cpp
