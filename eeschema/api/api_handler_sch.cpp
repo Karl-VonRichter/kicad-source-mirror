@@ -1440,6 +1440,7 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
     bool        connectivityChanged = false;   // an in-place symbol update invalidated the net graph
     bool        fileAssociationChanged = false;
     bool        nonUndoableFileChange = false;
+    std::vector<SCH_SHEET*> nonUndoableSheets;
     SCH_SHEET_LIST originalHierarchy;
     bool           originalHierarchyBuilt = false;
     std::vector<std::pair<SCH_SHEET*, SCH_SHEET_PATH>> clearAnnotationTargets;
@@ -1736,6 +1737,9 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
                     connectivityChanged = true;
                     sheetFileChanged = true;
 
+                    if( !undoable )
+                        nonUndoableSheets.push_back( existingSheet );
+
                     if( clearAnnotation )
                         clearAnnotationTargets.emplace_back( existingSheet, existingPath );
                 }
@@ -1938,6 +1942,22 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
             frame()->UpdateHierarchyNavigator();
     }
 
+    if( nonUndoableFileChange )
+    {
+        if( m_frame )
+            frame()->ClearUndoRedoList();
+
+        if( !nonUndoableSheets.empty() )
+        {
+            std::vector<SCH_ITEM*> sheets( nonUndoableSheets.begin(), nonUndoableSheets.end() );
+            schematic()->OnItemsRemoved( sheets );
+            schematic()->OnItemsAdded( sheets );
+        }
+
+        if( targetScreen )
+            targetScreen->SetContentModified();
+    }
+
     if( m_frame && connectivityChanged )
         frame()->RecalculateConnections( commit, LOCAL_CLEANUP );
 
@@ -1956,14 +1976,14 @@ HANDLER_RESULT<ItemRequestStatus> API_HANDLER_SCH::handleCreateUpdateItemsIntern
         }
     }
 
-    if( nonUndoableFileChange && m_frame )
-        frame()->ClearUndoRedoList();
-
     if( !m_activeClients.contains( aClientName ) )
     {
         pushCurrentCommit( aClientName, aCreate ? _( "Created items via API" )
                                                 : _( "Modified items via API" ) );
     }
+
+    if( nonUndoableFileChange )
+        onModified();
 
     return ItemRequestStatus::IRS_OK;
 }
@@ -3676,8 +3696,22 @@ HANDLER_RESULT<PlaceFromLibraryResponse> API_HANDLER_SCH::handlePlaceSymbolFromL
     std::unique_ptr<SCH_SYMBOL> symbol(
             std::make_unique<SCH_SYMBOL>( *libSymbol, libId, &targetPath, unit, 1, position ) );
 
-    if( aCtx.Request.has_orientation() )
-        symbol->SetOrientationProp(  FromProtoEnum<SYMBOL_ORIENTATION_PROP>( aCtx.Request.orientation() ) );
+    if( aCtx.Request.has_orientation() || aCtx.Request.mirror_x() || aCtx.Request.mirror_y() )
+    {
+        SYMBOL_ORIENTATION_PROP angle = aCtx.Request.has_orientation()
+                                                ? FromProtoEnum<SYMBOL_ORIENTATION_PROP>( aCtx.Request.orientation() )
+                                                : symbol->GetOrientationProp();
+
+        int orientation = static_cast<int>( angle );
+
+        if( aCtx.Request.mirror_x() )
+            orientation |= SYM_MIRROR_X;
+
+        if( aCtx.Request.mirror_y() )
+            orientation |= SYM_MIRROR_Y;
+
+        symbol->SetOrientation( orientation );
+    }
 
     if( !aCtx.Request.reference().empty() )
     {

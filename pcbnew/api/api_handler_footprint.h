@@ -78,6 +78,11 @@ private:
     kiapi::board::commands::LibraryFootprintResponse openFootprintDocument( const LIB_ID& aId ) const;
 
 protected:
+    void onModified() override;
+
+    HANDLER_RESULT<commands::GetDocumentModifiedStateResponse>
+    handleGetDocumentModifiedState( const HANDLER_CONTEXT<commands::GetDocumentModifiedState>& aCtx ) override;
+
     kiapi::common::types::DocumentType thisDocumentType() const override
     {
         return kiapi::common::types::DOCTYPE_FOOTPRINT;

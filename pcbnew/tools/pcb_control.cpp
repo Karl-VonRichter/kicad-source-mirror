@@ -2243,7 +2243,11 @@ bool PCB_CONTROL::placeBoardItems( BOARD_COMMIT* aCommit, std::vector<BOARD_ITEM
         m_toolMgr->ProcessEvent( EVENTS::SelectedEvent );
 
         if( !aSkipMove )
+        {
+            PCB_SELECTION_TOOL::SCOPED_LOCK_FILTER_SUPPRESSION suppressLocks( selectionTool );
+
             return m_toolMgr->RunSynchronousAction( PCB_ACTIONS::move, aCommit );
+        }
     }
 
     // An empty selection cannot start interactive placement.
@@ -2302,6 +2306,7 @@ int PCB_CONTROL::AppendBoard( PCB_IO& pi, const wxString& fileName, DESIGN_BLOCK
     // Keep also the count of copper layers, to adjust if necessary
     int  initialCopperLayerCount = brd->GetCopperLayerCount();
     LSET initialEnabledLayers = brd->GetEnabledLayers();
+    LSET initialVisibleLayers = brd->GetVisibleLayers() & initialEnabledLayers;
     std::map<PCB_LAYER_ID, wxString> initialLayerNames;
 
     for( PCB_LAYER_ID layer : initialEnabledLayers )
@@ -2438,6 +2443,18 @@ int PCB_CONTROL::AppendBoard( PCB_IO& pi, const wxString& fileName, DESIGN_BLOCK
     enabledLayers |= initialEnabledLayers;
     brd->SetEnabledLayers( enabledLayers );
     brd->SetVisibleLayers( enabledLayers );
+
+    // The board only stores visibility, so the canvas would keep hiding layers the panel shows
+    canvas()->SyncLayersVisibility( brd );
+
+    if( initialVisibleLayers != enabledLayers )
+    {
+        // Pads and vias draw by the board's visible layers
+        const int flags = initialEnabledLayers != enabledLayers ? KIGFX::LAYERS : KIGFX::REPAINT;
+
+        view()->UpdateAllItemsConditionally( flags, &KIGFX::PCB_VIEW::DependsOnEnabledLayers );
+    }
+
     brd->GetDesignSettings().GetStackupDescriptor().SynchronizeWithBoard( &brd->GetDesignSettings() );
 
     if( brd->GetCopperLayerCount() != initialCopperLayerCount )
@@ -2448,6 +2465,10 @@ int PCB_CONTROL::AppendBoard( PCB_IO& pi, const wxString& fileName, DESIGN_BLOCK
                                             brd->GetCopperLayerCount() );
         infobar->ShowMessageFor( msg, 6000, wxICON_INFORMATION );
     }
+
+    // Refresh the UI for the updated board properties
+    editFrame->ReCreateLayerBox();
+    editFrame->GetAppearancePanel()->OnBoardChanged();
 
     int ret = 0;
 
@@ -2535,8 +2556,6 @@ int PCB_CONTROL::AppendBoard( PCB_IO& pi, const wxString& fileName, DESIGN_BLOCK
         ret = 1;
     }
 
-    // Refresh the UI for the updated board properties
-    editFrame->GetAppearancePanel()->OnBoardChanged();
     clearSkipStructOnExistingItems();
 
     return ret;
@@ -3658,7 +3677,10 @@ int PCB_CONTROL::ExtractEmbedded3DModels( const TOOL_EVENT& aEvent )
 // clang-format off
 void PCB_CONTROL::setTransitions()
 {
-    Go( &PCB_CONTROL::AddLibrary,           ACTIONS::newLibrary.MakeEvent() );
+    // In the board editor, New Library belongs to the Design Blocks pane.
+    if( IsFootprintEditor() )
+        Go( &PCB_CONTROL::AddLibrary,       ACTIONS::newLibrary.MakeEvent() );
+
     Go( &PCB_CONTROL::AddLibrary,           ACTIONS::addLibrary.MakeEvent() );
     Go( &PCB_CONTROL::Print,                ACTIONS::print.MakeEvent() );
 
