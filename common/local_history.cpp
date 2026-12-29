@@ -32,6 +32,7 @@
 #include <wildcards_and_files_ext.h>
 #include <confirm.h>
 #include <git/kicad_git_common.h>
+#include <git/kicad_git_compat.h>
 #include <notifications_manager.h>
 #include <ui_events.h>
 #include <widgets/kistatusbar.h>
@@ -547,6 +548,9 @@ bool LOCAL_HISTORY::RunRegisteredSaversAndCommit( const wxString& aProjectPath, 
             [this, projectPath = aProjectPath, title = aTitle, tagFileType = aTagFileType,
              data = std::move( fileData )]() mutable -> bool
             {
+                // The repository lock refuses rather than waits, which would drop this save
+                std::lock_guard<std::mutex> guard( m_installMutex );
+
                 wxString               error;
                 SNAPSHOT_COMMIT_RESULT result =
                         commitInBackground( projectPath, title, data, !tagFileType.IsEmpty(), error );
@@ -569,12 +573,10 @@ bool LOCAL_HISTORY::RunRegisteredSaversAndCommit( const wxString& aProjectPath, 
     {
         WaitForPendingSave();
     }
-    else
-    {
-        // Pack long before the close-time size check would, so closing rarely has anything to do
-        unsigned long long limit = Pgm().GetCommonSettings()->m_Backup.limit_total_size;
-        scheduleCompaction( aProjectPath, limit > 0 ? (size_t) ( limit / 4 ) : UNLIMITED_HISTORY_LOOSE_BYTES );
-    }
+
+    // Pack long before the close-time size check would, so closing rarely has anything to do
+    unsigned long long limit = Pgm().GetCommonSettings()->m_Backup.limit_total_size;
+    scheduleCompaction( aProjectPath, limit > 0 ? (size_t) ( limit / 4 ) : UNLIMITED_HISTORY_LOOSE_BYTES );
 
     return true;
 }
@@ -1137,6 +1139,7 @@ SNAPSHOT_COMMIT_RESULT LOCAL_HISTORY::commitInBackground( const wxString& aProje
     {
         wxLogTrace( traceAutoSave, wxS( "[history] background: commit created %s (%s entries=%zu)" ),
                     wxString::FromUTF8( git_oid_tostr_s( &commit_id ) ), msg, aFileData.size() );
+        git_index_write( index );
     }
     else
     {
@@ -1146,7 +1149,6 @@ SNAPSHOT_COMMIT_RESULT LOCAL_HISTORY::commitInBackground( const wxString& aProje
     if( parent )
         git_commit_free( parent );
 
-    git_index_write( index );
     return rc == 0 ? SNAPSHOT_COMMIT_RESULT::Committed : SNAPSHOT_COMMIT_RESULT::Error;
 }
 
@@ -1765,7 +1767,10 @@ bool LOCAL_HISTORY::CommitDuplicateOfLastSave( const wxString& aProjectPath, con
     if( !isProjectDirectory( aProjectPath ) )
         return false;
 
-    HISTORY_LOCK_MANAGER lock( aProjectPath );
+    // A pack install only holds the repository briefly, so wait for it rather than be refused
+    std::unique_lock<std::mutex> guard( m_installMutex );
+    HISTORY_LOCK_MANAGER         lock( aProjectPath );
+    guard.unlock();
 
     if( !lock.IsLocked() )
     {
@@ -1950,7 +1955,7 @@ static void pruneLooseObjects( const wxString& aObjectsPath, const wxString& aPa
     if( git_odb_new( &packOdb ) != 0 )
         return;
 
-    if( git_odb_backend_one_pack( &backend, aPackIndex.utf8_string().c_str() ) != 0 )
+    if( KIGIT_OdbBackendOnePack( &backend, aPackIndex.utf8_string().c_str() ) != 0 )
     {
         git_odb_free( packOdb );
         return;
@@ -2083,25 +2088,36 @@ static bool compactRepository( git_repository* aRepo, PROGRESS_REPORTER* aReport
 
 bool LOCAL_HISTORY::EnforceSizeLimit( const wxString& aProjectPath, size_t aMaxBytes, PROGRESS_REPORTER* aReporter )
 {
-    return enforceSizeLimit( aProjectPath, historyPath( aProjectPath ), aMaxBytes, aReporter );
-}
-
-
-bool LOCAL_HISTORY::enforceSizeLimit( const wxString& aProjectPath, const wxString& aHistoryPath, size_t aMaxBytes,
-                                      PROGRESS_REPORTER* aReporter )
-{
     if( aMaxBytes == 0 )
         return false;
 
-    if( !wxDirExists( aHistoryPath ) )
+    wxString hist = historyPath( aProjectPath );
+
+    if( !wxDirExists( hist ) )
         return false;
 
-    size_t current = dirSizeRecursive( aHistoryPath );
+    size_t current = dirSizeRecursive( hist );
 
     if( current <= aMaxBytes )
         return true; // within limit
 
-    HISTORY_LOCK_MANAGER lock( aProjectPath, aHistoryPath );
+    // A running pack usually gets back under the limit, so leave the check to the next close.  Quitting
+    // cancels the pack, so wait before the history can grow without bound
+    if( IsCompacting() && current / 2 <= aMaxBytes )
+        return true;
+
+    if( aReporter )
+        aReporter->Report( _( "Compacting local history..." ) );
+
+    while( IsCompacting() )
+    {
+        if( aReporter )
+            aReporter->KeepRefreshing();
+
+        m_compactFuture.wait_for( std::chrono::milliseconds( 50 ) );
+    }
+
+    HISTORY_LOCK_MANAGER lock( aProjectPath, hist );
 
     if( !lock.IsLocked() )
     {
@@ -2114,14 +2130,11 @@ bool LOCAL_HISTORY::enforceSizeLimit( const wxString& aProjectPath, const wxStri
     if( !repo )
         return false;
 
-    removeLegacyWorkingCopies( repo, aHistoryPath );
-    current = dirSizeRecursive( aHistoryPath );
+    removeLegacyWorkingCopies( repo, hist );
+    current = dirSizeRecursive( hist );
 
     if( current <= aMaxBytes )
         return true;
-
-    if( aReporter )
-        aReporter->Report( _( "Compacting local history..." ) );
 
     // Pack loose objects first. Can bring size within limit without a full rebuild.
     std::vector<wxString> supersededPacks;
@@ -2136,7 +2149,7 @@ bool LOCAL_HISTORY::enforceSizeLimit( const wxString& aProjectPath, const wxStri
             wxLogTrace( traceAutoSave, wxS( "[history] could not remove %s" ), pack );
     }
 
-    current = dirSizeRecursive( aHistoryPath );
+    current = dirSizeRecursive( hist );
 
     // Settle below the limit so the following sessions do not each pay for another full repack
     const size_t target = aMaxBytes / 4 * 3;
@@ -2308,7 +2321,7 @@ bool LOCAL_HISTORY::enforceSizeLimit( const wxString& aProjectPath, const wxStri
     }
 
     // Rebuild trimmed repo in temp dir
-    wxFileName trimFn( aHistoryPath + wxS("_trim"), wxEmptyString );
+    wxFileName trimFn( hist + wxS("_trim"), wxEmptyString );
     wxString trimPath = trimFn.GetPath();
 
     if( wxDirExists( trimPath ) )
@@ -2515,7 +2528,7 @@ bool LOCAL_HISTORY::enforceSizeLimit( const wxString& aProjectPath, const wxStri
     // The swap replaces the whole directory, so carry over the user's ignore rules
     for( const wxString& name : { wxString( wxS( ".gitignore" ) ), wxString( wxS( "README.txt" ) ) } )
     {
-        wxFileName src( aHistoryPath, name );
+        wxFileName src( hist, name );
 
         if( src.FileExists() && !wxCopyFile( src.GetFullPath(), wxFileName( trimPath, name ).GetFullPath(), true ) )
             return false;
@@ -2524,19 +2537,19 @@ bool LOCAL_HISTORY::enforceSizeLimit( const wxString& aProjectPath, const wxStri
     lock.ReleaseRepository();
 
     // Replace old history dir with trimmed one
-    wxString backupOld = aHistoryPath + wxS( "_old_" ) + KIID().AsString();
+    wxString backupOld = hist + wxS( "_old_" ) + KIID().AsString();
 
     if( wxFileExists( backupOld ) || wxDirExists( backupOld ) )
         return false;
 
-    if( !wxRenameFile( aHistoryPath, backupOld, false ) )
+    if( !wxRenameFile( hist, backupOld, false ) )
         return false;
 
-    if( !wxRenameFile( trimPath, aHistoryPath, false ) )
+    if( !wxRenameFile( trimPath, hist, false ) )
     {
-        if( !wxRenameFile( backupOld, aHistoryPath, false ) )
+        if( !wxRenameFile( backupOld, hist, false ) )
             wxLogError( _( "Could not restore local history '%s'. The previous history is preserved at '%s'." ),
-                        aHistoryPath, backupOld );
+                        hist, backupOld );
 
         return false;
     }
@@ -2669,14 +2682,18 @@ void LOCAL_HISTORY::scheduleCompaction( const wxString& aProjectPath, size_t aLo
                 wxString stem = buildPack( repo, stageDir, nullptr, &m_cancelCompaction );
                 git_repository_free( repo );
 
-                HISTORY_LOCK_MANAGER lock( projectPath, hist );
+                std::lock_guard<std::mutex> guard( m_installMutex );
+                HISTORY_LOCK_MANAGER        lock( projectPath, hist );
 
-                // Another KiCad's trim swaps in new packs, and a commit meanwhile may reuse an object only
-                // a superseded pack holds, so install only into the repository exactly as the walk saw it
-                bool unchanged = !stem.IsEmpty() && lock.IsLocked() && listPackFiles( packDir ) == priorPacks
-                                 && refTargets( lock.GetRepository() ) == priorRefs;
+                // A commit meanwhile may reuse an object only a superseded pack or an expired file holds
+                bool refsMoved = lock.IsLocked() && refTargets( lock.GetRepository() ) != priorRefs;
 
-                if( unchanged )
+                // Old packs that have to stay next to the new one must not fill the size limit
+                bool fits = !refsMoved || priorPacks.empty()
+                            || dirSizeRecursive( packDir ) + dirSizeRecursive( stageDir ) < aLooseLimit;
+
+                // Another KiCad's trim swaps in new packs, so install only next to the packs the walk saw
+                if( !stem.IsEmpty() && fits && lock.IsLocked() && listPackFiles( packDir ) == priorPacks )
                 {
                     lock.ReleaseRepository();
 
@@ -2693,13 +2710,16 @@ void LOCAL_HISTORY::scheduleCompaction( const wxString& aProjectPath, size_t aLo
 
                     if( installed )
                     {
-                        pruneLooseObjects( objPath, target + wxS( ".idx" ), walkStart );
+                        pruneLooseObjects( objPath, target + wxS( ".idx" ), refsMoved ? 0 : walkStart );
 
                         // Windows refuses while another handle maps the pack; the next compaction retries
-                        for( const wxString& pack : supersededBy( priorPacks, stem ) )
+                        if( !refsMoved )
                         {
-                            if( !removeGitObjectFile( pack ) )
-                                wxLogTrace( traceAutoSave, wxS( "[history] could not remove %s" ), pack );
+                            for( const wxString& pack : supersededBy( priorPacks, stem ) )
+                            {
+                                if( !removeGitObjectFile( pack ) )
+                                    wxLogTrace( traceAutoSave, wxS( "[history] could not remove %s" ), pack );
+                            }
                         }
                     }
                     else
@@ -2709,23 +2729,6 @@ void LOCAL_HISTORY::scheduleCompaction( const wxString& aProjectPath, size_t aLo
                 }
 
                 wxFileName::Rmdir( stageDir, wxPATH_RMDIR_RECURSIVE );
-            } );
-}
-
-
-void LOCAL_HISTORY::EnforceSizeLimitInBackground( const wxString& aProjectPath, size_t aMaxBytes )
-{
-    // Queue behind any running compaction rather than race it for the lock
-    m_compactFuture = std::async( std::launch::async,
-            [this, previous = std::move( m_compactFuture ), projectPath = aProjectPath,
-             hist = historyPath( aProjectPath ), aMaxBytes]() mutable
-            {
-                if( previous.valid() )
-                    previous.wait();
-
-                // Quitting skips the trim rather than block exit on it; the next close enforces the limit
-                if( !m_cancelCompaction.load() )
-                    enforceSizeLimit( projectPath, hist, aMaxBytes, nullptr );
             } );
 }
 
@@ -3013,7 +3016,9 @@ bool LOCAL_HISTORY::RestoreCommit( const wxString& aProjectPath, const wxString&
     }
 
     // STEP 2: Acquire history lock and verify target commit
-    HISTORY_LOCK_MANAGER lock( aProjectPath );
+    std::unique_lock<std::mutex> guard( m_installMutex );
+    HISTORY_LOCK_MANAGER         lock( aProjectPath );
+    guard.unlock();
 
     if( !lock.IsLocked() )
     {

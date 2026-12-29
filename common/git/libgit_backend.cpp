@@ -285,7 +285,7 @@ static git_index* openIndexOnDisk( git_index* aRepoIndex )
 
     git_index* fresh = nullptr;
 
-    if( git_index_open( &fresh, indexPath ) != GIT_OK )
+    if( KIGIT_OpenIndex( &fresh, git_index_owner( aRepoIndex ), indexPath ) != GIT_OK )
         return nullptr;
 
     int rc = git_index_read( fresh, 1 );
@@ -1273,6 +1273,7 @@ std::map<wxString, FileStatus> LIBGIT_BACKEND::GetFileStatus( GIT_STATUS_HANDLER
 
     git_status_options status_options;
     git_status_init_options( &status_options, GIT_STATUS_OPTIONS_VERSION );
+    KIGIT_KeepIndexUntouched( status_options );
     status_options.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
     status_options.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED | GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
 
@@ -1934,6 +1935,7 @@ static std::vector<std::string> changedPaths( git_repository* aRepo )
 
     git_status_options statusOpts;
     git_status_init_options( &statusOpts, GIT_STATUS_OPTIONS_VERSION );
+    KIGIT_KeepIndexUntouched( statusOpts );
     statusOpts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
 
     git_status_list* statusList = nullptr;
@@ -1963,6 +1965,7 @@ static TREE_STATE trackedTreeState( git_repository* aRepo, git_status_show_t aSh
 {
     git_status_options statusOpts;
     git_status_init_options( &statusOpts, GIT_STATUS_OPTIONS_VERSION );
+    KIGIT_KeepIndexUntouched( statusOpts );
     statusOpts.show = aShow;
 
     git_status_list* statusList = nullptr;
@@ -1982,6 +1985,7 @@ static bool untrackedFilesOverwrittenBy( git_repository* aRepo, git_tree* aIncom
 {
     git_status_options statusOpts;
     git_status_init_options( &statusOpts, GIT_STATUS_OPTIONS_VERSION );
+    KIGIT_KeepIndexUntouched( statusOpts );
     statusOpts.show = GIT_STATUS_SHOW_WORKDIR_ONLY;
     statusOpts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED | GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
 
@@ -2060,6 +2064,7 @@ static bool dirtyFilesChangedBy( git_repository* aRepo, git_tree* aBase, git_tre
 {
     git_status_options statusOpts;
     git_status_init_options( &statusOpts, GIT_STATUS_OPTIONS_VERSION );
+    KIGIT_KeepIndexUntouched( statusOpts );
     statusOpts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
 
     git_status_list* statusList = nullptr;
@@ -2920,6 +2925,11 @@ git_repository* LIBGIT_BACKEND::GetRepositoryForFile( const char* aFilename, wxS
                     *aTrustCommand = refusal.trustCommand;
             }
         }
+        else if( aError && KIGIT_COMMON::GetLastGitError().Contains( wxS( "object format 'sha256'" ) ) )
+        {
+            *aError = _( "The git repository holding this project uses SHA-256 object names. KiCad needs to be "
+                         "built with libgit2 2.0 or newer to use it." );
+        }
 
         return nullptr;
     }
@@ -3244,7 +3254,7 @@ bool remergeInMemory( git_repository* aRepo, const wxString& aPinnedTheirsOid, K
     if( !aPinnedTheirsOid.IsEmpty() )
     {
         // The exact commit the conflicts came from, since the background fetch can move FETCH_HEAD.
-        if( git_oid_fromstr( &theirsOid, aPinnedTheirsOid.utf8_string().c_str() ) != GIT_OK )
+        if( KIGIT_ParseOid( &theirsOid, aRepo, aPinnedTheirsOid.utf8_string() ) != GIT_OK )
         {
             aError = _( "Could not find the fetched remote commit." );
             return false;
@@ -3646,6 +3656,7 @@ RestoreResult LIBGIT_BACKEND::RestoreVersion( KIGIT_COMMON& aCommon, const wxStr
     {
         git_status_options statusOpts;
         git_status_init_options( &statusOpts, GIT_STATUS_OPTIONS_VERSION );
+        KIGIT_KeepIndexUntouched( statusOpts );
         statusOpts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
         statusOpts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED | GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS;
 
@@ -4038,11 +4049,7 @@ bool LIBGIT_BACKEND::GetMergeConflicts( git_repository* aRepo, const wxString& a
     if( !remergeInMemory( aRepo, wxEmptyString, mergedIndex, ours, theirs, aError ) )
         return false;
 
-    {
-        char theirsStr[GIT_OID_HEXSZ + 1] = { 0 };
-        git_oid_tostr( theirsStr, sizeof( theirsStr ), git_commit_id( theirs.get() ) );
-        aTheirsOid = wxString::FromUTF8( theirsStr );
-    }
+    aTheirsOid = wxString::FromUTF8( git_oid_tostr_s( git_commit_id( theirs.get() ) ) );
 
     if( !git_index_has_conflicts( mergedIndex.get() ) )
     {
@@ -4056,9 +4063,7 @@ bool LIBGIT_BACKEND::GetMergeConflicts( git_repository* aRepo, const wxString& a
         return false;
     }
 
-    char oidStr[GIT_OID_HEXSZ + 1] = { 0 };
-    git_oid_tostr( oidStr, sizeof( oidStr ), git_commit_id( ours.get() ) );
-    aHeadOid = wxString::FromUTF8( oidStr );
+    aHeadOid = wxString::FromUTF8( git_oid_tostr_s( git_commit_id( ours.get() ) ) );
 
     git_index_conflict_iterator* iter = nullptr;
 
@@ -4128,11 +4133,8 @@ MergeCommitResult LIBGIT_BACKEND::CreateMergedCommit( git_repository* aRepo, con
     if( !remergeInMemory( aRepo, aTheirsOid, mergedIndex, ours, theirs, aError.details ) )
         return MergeCommitResult::FailedCleanly;
 
-    char oidStr[GIT_OID_HEXSZ + 1] = { 0 };
-    git_oid_tostr( oidStr, sizeof( oidStr ), git_commit_id( ours.get() ) );
-
     // The resolutions were made against this head. If the branch moved, they no longer apply.
-    if( aExpectedHeadOid != wxString::FromUTF8( oidStr ) )
+    if( aExpectedHeadOid != wxString::FromUTF8( git_oid_tostr_s( git_commit_id( ours.get() ) ) ) )
     {
         aError.details = _( "The repository changed while resolving. Get changes again." );
         return MergeCommitResult::FailedCleanly;

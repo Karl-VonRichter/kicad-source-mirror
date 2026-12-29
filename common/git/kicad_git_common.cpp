@@ -408,6 +408,7 @@ bool KIGIT_COMMON::HasUncommittedTrackedChanges( bool* aReadOk ) const
 
     git_status_options statusOpts;
     git_status_init_options( &statusOpts, GIT_STATUS_OPTIONS_VERSION );
+    KIGIT_KeepIndexUntouched( statusOpts );
     statusOpts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
 
     git_status_list* statusList = nullptr;
@@ -523,7 +524,7 @@ KIGIT_STASH_DETAIL KIGIT_COMMON::GetStashDetail( const wxString& aId ) const
 
     git_oid oid;
 
-    if( git_oid_fromstr( &oid, aId.utf8_string().c_str() ) != GIT_OK )
+    if( KIGIT_ParseOid( &oid, m_repo, aId.utf8_string() ) != GIT_OK )
         return detail;
 
     git_commit* commit = nullptr;
@@ -641,6 +642,7 @@ std::pair<int, int> KIGIT_COMMON::GetWorkingTreeLineStats( const std::set<wxStri
 
     git_diff_options opts;
     git_diff_options_init( &opts, GIT_DIFF_OPTIONS_VERSION );
+    KIGIT_KeepIndexUntouched( opts );
     opts.flags = GIT_DIFF_INCLUDE_UNTRACKED | GIT_DIFF_RECURSE_UNTRACKED_DIRS | GIT_DIFF_SHOW_UNTRACKED_CONTENT;
 
     git_diff* diff = nullptr;
@@ -1467,9 +1469,7 @@ int collectStash( size_t aIndex, const char* aMessage, const git_oid* aStashId, 
     info.index = aIndex;
     info.message = KIGIT::DecodeRepoText( aMessage );
 
-    char hash[GIT_OID_HEXSZ + 1] = { 0 };
-    git_oid_tostr( hash, sizeof( hash ), aStashId );
-    info.id = wxString::FromUTF8( hash );
+    info.id = wxString::FromUTF8( git_oid_tostr_s( aStashId ) );
 
     git_commit* commit = nullptr;
 

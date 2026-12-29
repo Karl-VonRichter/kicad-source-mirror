@@ -22,6 +22,7 @@
 #include <git/project_git_utils.h>
 #include <git/git_backend.h>
 #include <git/kicad_git_common.h>
+#include <git/kicad_git_compat.h>
 #include <git/kicad_git_memory.h>
 #include <string_utils.h>
 #include <wx/filename.h>
@@ -462,11 +463,8 @@ static std::string ReadCommitHash( const std::string& aPath )
         return std::string();
     }
 
-    char hash[GIT_OID_HEXSZ + 1];
-    git_oid_tostr( hash, sizeof( hash ), &oid );
-
     CloseRepo( repo );
-    return hash;
+    return git_oid_tostr_s( &oid );
 }
 
 
@@ -477,7 +475,7 @@ std::string GetCommitHash( const std::string& aPath, int aLength )
                                      {
                                          return { ReadCommitHash( aPath ) };
                                      } );
-    return value.text.substr( 0, std::clamp( aLength, 4, GIT_OID_HEXSZ ) );
+    return value.text.substr( 0, std::max( aLength, 4 ) );
 }
 
 
@@ -503,6 +501,7 @@ static bool ReadIsDirty( bool aIncludeUntracked )
     git_status_list*   status = nullptr;
     git_status_options statusOpts;
     git_status_options_init( &statusOpts, GIT_STATUS_OPTIONS_VERSION );
+    KIGIT_KeepIndexUntouched( statusOpts );
 
     statusOpts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
     statusOpts.flags = aIncludeUntracked ? GIT_STATUS_OPT_INCLUDE_UNTRACKED : GIT_STATUS_OPT_EXCLUDE_SUBMODULES;
@@ -649,9 +648,7 @@ TEXT_EVAL::ENVIRONMENT::VCS_VALUE ReadSource( const TEXT_EVAL::ENVIRONMENT::VCS_
                     if( git_reference_name_to_id( &oid, repo.get(), "HEAD" ) != 0 )
                         return {};
 
-                    char hash[GIT_OID_HEXSZ + 1];
-                    git_oid_tostr( hash, sizeof( hash ), &oid );
-                    return { hash };
+                    return { git_oid_tostr_s( &oid ) };
                 }
 
                 const bool fileQuery = ( query == VCS_QUERY::HASH
