@@ -320,6 +320,22 @@ BOOST_AUTO_TEST_CASE( ImportMC2_PLUS_REV1 )
 BOOST_AUTO_TEST_CASE( ImportEms4_Rev2 )
 {
     RunStructuralChecks( PADS_BOARDS[4] );
+
+    // Its four filled silkscreen circles are COPCIR pieces
+    std::unique_ptr<BOARD> board = LoadAndVerify( PADS_BOARDS[4] );
+    BOOST_REQUIRE( board );
+
+    int circles = 0;
+
+    for( BOARD_ITEM* item : board->Drawings() )
+    {
+        PCB_SHAPE* shape = dynamic_cast<PCB_SHAPE*>( item );
+
+        if( shape && shape->GetShape() == SHAPE_T::CIRCLE && shape->IsSolidFill() )
+            circles++;
+    }
+
+    BOOST_CHECK_EQUAL( circles, 4 );
 }
 
 
@@ -2225,6 +2241,55 @@ BOOST_AUTO_TEST_CASE( Issue26035_ThermalSpokeAngle )
 
     // RT orientation 0 must not leave the 45 degree round pad default
     BOOST_CHECK_EQUAL( pad->GetThermalSpokeAngle( F_Cu ).AsDegrees(), 0.0 );
+}
+
+
+BOOST_AUTO_TEST_CASE( PieceLevelWithoutFlagsField )
+{
+    PADS_IO::PARSER parser;
+    parser.Parse( KI_TEST::GetPcbnewTestDataDir() + "plugins/pads/issue25511_pulsonix.asc" );
+
+    BOOST_REQUIRE( !parser.GetCopperShapes().empty() );
+
+    for( const PADS_IO::COPPER_SHAPE& copper : parser.GetCopperShapes() )
+        BOOST_CHECK_GT( copper.layer, 0 );
+
+    // Five keepouts name a layer, the rest apply to all of them
+    size_t keepoutLayers = 0;
+
+    for( const PADS_IO::KEEPOUT& keepout : parser.GetKeepouts() )
+        keepoutLayers += keepout.layers.size();
+
+    BOOST_CHECK_EQUAL( keepoutLayers, 5 );
+
+    BOOST_CHECK( std::any_of( parser.GetGraphicLines().begin(), parser.GetGraphicLines().end(),
+                              []( const PADS_IO::GRAPHIC_LINE& aLine )
+                              {
+                                  return aLine.layer == 13;
+                              } ) );
+
+    PADS_IO::PARSER dimensions;
+    dimensions.Parse( KI_TEST::GetPcbnewTestDataDir() + "plugins/pads/peka.asc" );
+
+    BOOST_REQUIRE( !dimensions.GetDimensions().empty() );
+
+    for( const PADS_IO::DIMENSION& dimension : dimensions.GetDimensions() )
+        BOOST_CHECK_EQUAL( dimension.layer, 24 );
+
+    // Layer 13 has no KiCad equivalent here and its two outlines must survive
+    PCB_IO_PADS            plugin;
+    std::unique_ptr<BOARD> board( plugin.LoadBoard( KI_TEST::GetPcbnewTestDataDir()
+                                                            + "plugins/pads/issue25511_pulsonix.asc",
+                                                    nullptr, nullptr ) );
+
+    BOOST_REQUIRE( board );
+
+    BOOST_CHECK_EQUAL( std::count_if( board->Drawings().begin(), board->Drawings().end(),
+                                      []( const BOARD_ITEM* aItem )
+                                      {
+                                          return aItem->Type() == PCB_SHAPE_T && aItem->GetLayer() == Cmts_User;
+                                      } ),
+                       14 );
 }
 
 

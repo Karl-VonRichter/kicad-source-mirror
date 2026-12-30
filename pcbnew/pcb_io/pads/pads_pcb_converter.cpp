@@ -23,6 +23,7 @@
 #include <climits>
 #include <cmath>
 #include <limits>
+#include <tuple>
 
 #include <wx/file.h>
 #include <wx/filefn.h>
@@ -677,7 +678,7 @@ void PADS_PCB_CONVERTER::InheritZoneClearance( ZONE* aZone )
 }
 
 
-void PADS_PCB_CONVERTER::ApplyPourSettings( ZONE* aZone, const PADS_IO::POUR& aPour, int aMaxPriority,
+void PADS_PCB_CONVERTER::ApplyPourSettings( ZONE* aZone, const PADS_IO::POUR& aPour,
                                             const PADS_IO::PARAMETERS& aParams )
 {
     if( aPour.is_cutout )
@@ -701,8 +702,7 @@ void PADS_PCB_CONVERTER::ApplyPourSettings( ZONE* aZone, const PADS_IO::POUR& aP
 
     InheritZoneClearance( aZone );
 
-    // PADS fills the lowest priority number on top, KiCad the highest.
-    aZone->SetAssignedPriority( aMaxPriority - aPour.priority + 1 );
+    m_pourZones.emplace_back( aZone, aPour.priority );
     aZone->SetMinThickness( ScaleSize( aPour.width ) );
 
     aZone->SetThermalReliefGap( ScaleSize( aParams.thermal_min_clearance ) );
@@ -711,6 +711,110 @@ void PADS_PCB_CONVERTER::ApplyPourSettings( ZONE* aZone, const PADS_IO::POUR& aP
     // A PADS pour connects solid by default; a pad asks for spoke relief through its own RT/ST
     // padstack rows, which both importers apply as a per-pad override.
     aZone->SetPadConnection( ZONE_CONNECTION::FULL );
+}
+
+
+void PADS_PCB_CONVERTER::ApplyCopperSettings( ZONE* aZone, const PADS_IO::COPPER_SHAPE& aCopper )
+{
+    NETINFO_ITEM* net = nullptr;
+
+    if( !aCopper.net_name.empty() )
+        net = m_board->FindNet( PADS_COMMON::ConvertInvertedNetName( aCopper.net_name ) );
+
+    if( net )
+        aZone->SetNet( net );
+
+    InheritZoneClearance( aZone );
+
+    // PADS copper is solid, spokes cannot reach a pad in a narrow shape
+    aZone->SetPadConnection( ZONE_CONNECTION::FULL );
+
+    // It is drawn copper, so a refill must not prune it for being unconnected or narrow
+    aZone->SetIslandRemovalMode( ISLAND_REMOVAL_MODE::NEVER );
+    aZone->SetMinThickness( pcbIUScale.mmToIU( ZONE_THICKNESS_MIN_VALUE_MM ) );
+    aZone->SetBorderDisplayStyle( ZONE_BORDER_DISPLAY_STYLE::DIAGONAL_EDGE, ZONE::GetDefaultHatchPitch(), true );
+
+    // Netless copper keeps the old rank, raising it split pours that connected across it
+    if( net )
+        m_copperZones.push_back( aZone );
+}
+
+
+void PADS_PCB_CONVERTER::AssignZonePriorities()
+{
+    struct POUR_ZONE
+    {
+        ZONE*        zone;
+        int          priority;
+        double       area;
+        PCB_LAYER_ID layer;
+        BOX2I        bbox;
+        int          depth = 0;
+    };
+
+    std::vector<POUR_ZONE> pours;
+    int                    maxPriority = 0;
+
+    for( const auto& [zone, priority] : m_pourZones )
+    {
+        pours.push_back( { zone, priority, zone->Outline()->Area(), zone->GetFirstLayer(), zone->GetBoundingBox() } );
+        maxPriority = std::max( maxPriority, priority );
+    }
+
+    // Lowest ranking PADS priority first, then outer outlines before the ones they hold
+    std::sort( pours.begin(), pours.end(),
+               []( const POUR_ZONE& a, const POUR_ZONE& b )
+               {
+                   return std::tie( b.priority, b.area ) < std::tie( a.priority, a.area );
+               } );
+
+    auto isNested =
+            []( const POUR_ZONE& aInner, const POUR_ZONE& aOuter )
+            {
+                if( aInner.layer != aOuter.layer || aInner.zone->GetNetCode() == aOuter.zone->GetNetCode()
+                    || aInner.area >= aOuter.area || !aInner.bbox.Intersects( aOuter.bbox ) )
+                {
+                    return false;
+                }
+
+                SHAPE_POLY_SET outside( *aInner.zone->Outline() );
+                outside.BooleanSubtract( *aOuter.zone->Outline() );
+
+                // An outline may stray slightly past the one around it
+                return outside.Area() < 0.02 * aInner.area;
+            };
+
+    // At equal priority PADS floods a nested pour before the one around it
+    int    offset = 0;
+    int    groupDepth = 0;
+    size_t groupStart = 0;
+
+    for( size_t i = 0; i < pours.size(); ++i )
+    {
+        POUR_ZONE& pour = pours[i];
+
+        if( i > 0 && pour.priority != pours[i - 1].priority )
+        {
+            offset += groupDepth;
+            groupDepth = 0;
+            groupStart = i;
+        }
+
+        for( size_t j = groupStart; j < i; ++j )
+        {
+            if( isNested( pour, pours[j] ) )
+                pour.depth = std::max( pour.depth, pours[j].depth + 1 );
+        }
+
+        groupDepth = std::max( groupDepth, pour.depth );
+
+        // PADS fills the lowest priority number on top, KiCad the highest
+        pour.zone->SetAssignedPriority( maxPriority - pour.priority + 1 + offset + pour.depth );
+    }
+
+    // A PADS pour floods around static copper and never takes its area
+    for( ZONE* zone : m_copperZones )
+        zone->SetAssignedPriority( maxPriority + offset + groupDepth + 2 );
 }
 
 

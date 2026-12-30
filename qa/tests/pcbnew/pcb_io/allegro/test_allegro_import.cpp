@@ -382,7 +382,16 @@ BOOST_AUTO_TEST_CASE( V164PadstackMaskAndPaste )
                     if( layers.Contains( F_Paste ) || layers.Contains( B_Paste ) )
                         pasted++;
 
-                    if( !layers.Contains( F_Mask ) && !layers.Contains( B_Mask ) )
+                    // An opening that a margin cannot describe is an aperture pad of its own
+                    const auto opensMask =
+                            [&]( const PAD* aOther )
+                            {
+                                return aOther->GetPosition() == pad->GetPosition()
+                                       && ( ( layers.Contains( F_Cu ) && aOther->IsOnLayer( F_Mask ) )
+                                            || ( layers.Contains( B_Cu ) && aOther->IsOnLayer( B_Mask ) ) );
+                            };
+
+                    if( pad->IsOnCopperLayer() && std::ranges::none_of( fp->Pads(), opensMask ) )
                         unmasked++;
                 }
             }
@@ -516,10 +525,8 @@ BOOST_AUTO_TEST_CASE( PlaneCopperIsAZone )
         {
             planeZones++;
 
-            // The board's rules set the clearance, and thin fill is not dropped
-            BOOST_CHECK( zone->GetLocalClearance().has_value() );
-            BOOST_CHECK_EQUAL( zone->GetLocalClearance().value_or( -1 ), 0 );
-            BOOST_CHECK_EQUAL( zone->GetMinThickness(), 0 );
+            // The antipads of the vias set the clearance
+            BOOST_CHECK_GT( zone->GetLocalClearance().value_or( -1 ), 0 );
         }
     }
 
@@ -4201,6 +4208,34 @@ BOOST_AUTO_TEST_CASE( LayerMappingHonoursHighUserLayer )
     BOOST_CHECK_MESSAGE( board->IsLayerEnabled( targetLayer ),
                          "Hand-mapped layer '" << mappedName.ToStdString() << "' was not enabled" );
     BOOST_CHECK_EQUAL( board->GetLayerName( targetLayer ), mappedName );
+}
+
+
+/**
+ * Antipads size plane voids, so they must not become pad clearance overrides
+ * The i.MX 8M Mini SOM routes 0.08 mm from U1's lands while their antipads are 0.254 mm larger
+ */
+BOOST_AUTO_TEST_CASE( AntipadIsNotPadClearance )
+{
+    BOARD* board = GetCachedBoard( KI_TEST::AllegroBoardFile( "EVK_SOM/EVK_SOM.brd" ) );
+    BOOST_REQUIRE( board );
+
+    int overrides = 0;
+
+    for( FOOTPRINT* fp : board->Footprints() )
+    {
+        for( PAD* pad : fp->Pads() )
+        {
+            pad->Padstack().ForEachUniqueLayer(
+                    [&]( PCB_LAYER_ID aLayer )
+                    {
+                        if( pad->Padstack().Clearance( aLayer ).has_value() )
+                            overrides++;
+                    } );
+        }
+    }
+
+    BOOST_CHECK_EQUAL( overrides, 0 );
 }
 
 

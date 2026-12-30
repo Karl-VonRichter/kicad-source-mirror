@@ -163,6 +163,7 @@ void PCB_IO_PADS::loadBoard( const wxString& aFileName, BOARD& aBoard, bool aIsN
         loadCopperShapes();
         loadClusterGroups();
         loadZones();
+        m_converter->AssignZonePriorities();
         loadBoardOutline();
         m_converter->LoadDimensions( m_parser->GetDimensions() );
         m_converter->LoadKeepouts( m_parser->GetKeepouts() );
@@ -1682,7 +1683,10 @@ void PCB_IO_PADS::loadCopperShapes()
     {
         const PADS_IO::COPPER_SHAPE& copper = copperShapes[idx];
 
-        if( copper.outline.size() < 2 )
+        // A circle is a lone full-turn arc entry
+        bool isCircle = copper.outline.size() == 1 && copper.outline[0].is_arc;
+
+        if( copper.outline.size() < 2 && !isCircle )
             continue;
 
         if( copper.is_cutout )
@@ -1723,6 +1727,21 @@ void PCB_IO_PADS::loadCopperShapes()
                 continue;
             }
 
+            if( isCircle )
+            {
+                const PADS_IO::ARC& arc = copper.outline[0].arc;
+                VECTOR2I            center( scaleCoord( arc.cx, true ), scaleCoord( arc.cy, false ) );
+
+                PCB_SHAPE* circle = new PCB_SHAPE( m_loadBoard, SHAPE_T::CIRCLE );
+                circle->SetStart( center );
+                circle->SetEnd( center + VECTOR2I( scaleSize( arc.radius ), 0 ) );
+                circle->SetFilled( true );
+                circle->SetStroke( STROKE_PARAMS( width, LINE_STYLE::SOLID ) );
+                circle->SetLayer( layer );
+                m_loadBoard->Add( circle );
+                continue;
+            }
+
             // EasyEDA PADS exports place footprint silkscreen outlines in the *LINES*
             // section as COPPER type on the silkscreen layer. Import these as board
             // graphics on their actual layer rather than forcing them onto copper.
@@ -1758,38 +1777,30 @@ void PCB_IO_PADS::loadCopperShapes()
             continue;
         }
 
-        NETINFO_ITEM* net = nullptr;
-
-        if( !copper.net_name.empty() )
-            net = m_loadBoard->FindNet( PADS_COMMON::ConvertInvertedNetName( copper.net_name ) );
-
         if( copper.filled )
         {
-            if( copper.outline.size() < 3 )
+            SHAPE_LINE_CHAIN outline;
+            m_converter->AppendArcPoints( outline, copper.outline );
+            outline.SetClosed( true );
+
+            if( outline.PointCount() < 3 )
                 continue;
 
             ZONE* zone = new ZONE( m_loadBoard );
             zone->SetLayer( layer );
             zone->SetIsRuleArea( false );
-
-            if( net )
-                zone->SetNet( net );
-
-            m_converter->InheritZoneClearance( zone );
-
-            // PADS copper is solid, spokes cannot reach a pad in a narrow shape
-            zone->SetPadConnection( ZONE_CONNECTION::FULL );
-
-            SHAPE_LINE_CHAIN outline;
-            m_converter->AppendArcPoints( outline, copper.outline );
-            outline.SetClosed( true );
             zone->Outline()->AddOutline( outline );
-            zone->SetBorderDisplayStyle( ZONE_BORDER_DISPLAY_STYLE::DIAGONAL_EDGE, ZONE::GetDefaultHatchPitch(), true );
+            m_converter->ApplyCopperSettings( zone, copper );
 
             m_loadBoard->Add( zone );
         }
         else
         {
+            NETINFO_ITEM* net = nullptr;
+
+            if( !copper.net_name.empty() )
+                net = m_loadBoard->FindNet( PADS_COMMON::ConvertInvertedNetName( copper.net_name ) );
+
             for( size_t i = 0; i < copper.outline.size() - 1; ++i )
             {
                 const PADS_IO::ARC_POINT& p1 = copper.outline[i];
@@ -1902,16 +1913,6 @@ void PCB_IO_PADS::loadZones()
                 return false;
             };
 
-    // PADS uses lower numbers = higher priority (priority 1 fills on top),
-    // while KiCad uses higher numbers = higher priority.
-    int maxPriority = 0;
-
-    for( const PADS_IO::POUR& pour_def : pours )
-    {
-        if( pour_def.priority > maxPriority )
-            maxPriority = pour_def.priority;
-    }
-
     // Map from pour name to created zone for linking HATOUT/VOIDOUT later
     std::map<std::string, ZONE*> pourZoneMap;
 
@@ -1956,7 +1957,7 @@ void PCB_IO_PADS::loadZones()
         m_converter->AppendArcPoints( zone->Outline()->Outline( 0 ), pour_def.points );
         zone->SetBorderDisplayStyle( ZONE_BORDER_DISPLAY_STYLE::DIAGONAL_EDGE, ZONE::GetDefaultHatchPitch(), true );
 
-        m_converter->ApplyPourSettings( zone, pour_def, maxPriority, params );
+        m_converter->ApplyPourSettings( zone, pour_def, params );
 
         pourZoneMap[pour_def.name] = zone;
         m_loadBoard->Add( zone );
@@ -2112,8 +2113,9 @@ void PCB_IO_PADS::loadGraphicLines()
 
         PCB_LAYER_ID graphicLayer = getMappedLayer( graphic.layer );
 
+        // Dropping the line would lose drawn geometry
         if( graphicLayer == UNDEFINED_LAYER )
-            continue;
+            graphicLayer = Cmts_User;
 
         if( pts.size() == 1 && pts[0].is_arc && std::abs( pts[0].arc.delta_angle - 360.0 ) < 0.1 )
         {

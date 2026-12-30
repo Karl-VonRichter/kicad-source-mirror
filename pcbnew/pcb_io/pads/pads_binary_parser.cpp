@@ -128,6 +128,7 @@ namespace DRW_ITEM
 
     enum FIELD : size_t
     {
+        NET_INDEX = 4, // section-23 net record index, -1 when the item has no net
         PIECE_START = 8,
         VERTEX_START = 12,
         ARC_START = 16,
@@ -2976,6 +2977,9 @@ void BINARY_PARSER::parseCopperShapes()
         copper.name = name;
         copper.filled = true;
 
+        if( auto netIt = m_sec23IndexToNet.find( run.netIndex ); netIt != m_sec23IndexToNet.end() )
+            copper.net_name = netIt->second;
+
         size_t   pieceRotation = sec11->totalBytes - ( pieceStride - 8 );
         uint32_t levelIndex = ( sec11Index + 1 ) % sec11->count;
         uint8_t  level = ringU8( *sec11, pieceRotation, pieceStride, levelIndex, 1 );
@@ -3148,6 +3152,7 @@ void BINARY_PARSER::buildOwnerRuns()
 
         uint32_t  lagIndex = ( ownerIndex + 1 ) % sec10->count;
         OWNER_RUN run;
+        run.netIndex = ringU32( *sec10, DRW_ITEM::ROTATION, stride, lagIndex, DRW_ITEM::NET_INDEX );
         run.pieceStart = ringI32( *sec10, DRW_ITEM::ROTATION, stride, lagIndex, DRW_ITEM::PIECE_START );
         run.vertexStart = ringI32( *sec10, DRW_ITEM::ROTATION, stride, lagIndex, DRW_ITEM::VERTEX_START );
         run.arcStart = ringI32( *sec10, DRW_ITEM::ROTATION, stride, lagIndex, DRW_ITEM::ARC_START );
@@ -3633,6 +3638,7 @@ void BINARY_PARSER::parseCopperPours()
     //   +12  i32 section-23 net record index, -1 when the pour has no net
     //   +24  i32 raw XLOC -- each pour owns its own anchor, not a shared board anchor
     //   +28  i32 raw YLOC
+    //   +69  u8  flood priority, the lowest floods first
     //   +70  char name[16]
     //
     // Piece record (16 bytes), addressed by the owner's piece index:
@@ -3658,6 +3664,7 @@ void BINARY_PARSER::parseCopperPours()
         uint32_t    pieceCount = 0;
         int32_t     rawX = 0;
         int32_t     rawY = 0;
+        int         priority = 0;
         std::string name;
         std::string netName;
     };
@@ -3690,6 +3697,7 @@ void BINARY_PARSER::parseCopperPours()
         owner.rawX = m_cursor.I32At( offset + 24 );
         owner.rawY = m_cursor.I32At( offset + 28 );
         owner.pieceCount = m_cursor.U32At( offset + 64 );
+        owner.priority = m_cursor.U8At( offset + 69 );
         owner.name = std::move( name );
 
         if( auto netIt = m_sec23IndexToNet.find( m_cursor.U32At( offset + 12 ) ); netIt != m_sec23IndexToNet.end() )
@@ -3724,6 +3732,7 @@ void BINARY_PARSER::parseCopperPours()
             POUR pour;
             pour.owner_pour = owner.name;
             pour.net_name = owner.netName;
+            pour.priority = owner.priority;
             pour.width = static_cast<double>( width );
             pour.layer = static_cast<int>( layer );
 

@@ -268,4 +268,85 @@ BOOST_AUTO_TEST_CASE( EnumerateLibrary )
     BOOST_CHECK_EQUAL( span, schIUScale.MilsToIU( 1000 ) );
 }
 
+
+BOOST_AUTO_TEST_CASE( Issue26385Import )
+{
+    LoadSchematic( "issue26385.sch" );
+
+    const SCH_SHEET_LIST sheets = m_schematic->BuildSheetListSortedByPageNumbers();
+    m_schematic->RebuildConnectivity();
+
+    // pins 7 and 14 belong to no part and reach their nets only through the netlist
+    for( const auto& [ref, unit] : { std::pair( wxT( "U11" ), 4 ), std::pair( wxT( "U36" ), 1 ) } )
+    {
+        SCH_SYMBOL* symbol = SymbolForRefdesUnit( ref, unit );
+        BOOST_REQUIRE( symbol );
+
+        for( const auto& [number, net] : { std::pair( wxT( "7" ), wxT( "GND" ) ),
+                                           std::pair( wxT( "14" ), wxT( "+3,3V" ) ) } )
+        {
+            BOOST_TEST_CONTEXT( ref << " pin " << number )
+            {
+                SCH_PIN* pin = symbol->GetPin( number );
+                BOOST_CHECK( pin );
+
+                if( pin )
+                    BOOST_CHECK_EQUAL( pin->GetConnectionName( &sheets[0] ).value_or( wxString() ),
+                                       wxString( net ) );
+            }
+        }
+    }
+
+    // the U11 body is the right half of a circle centred at (538, 100) mils
+    LIB_SYMBOL* nand = LibSymbolForRefdes( wxT( "U11" ) );
+    BOOST_REQUIRE( nand );
+
+    int arcs = 0;
+
+    for( const SCH_ITEM& item : nand->GetDrawItems()[SCH_SHAPE_T] )
+    {
+        const SCH_SHAPE& shape = static_cast<const SCH_SHAPE&>( item );
+
+        if( shape.GetShape() != SHAPE_T::ARC || shape.GetUnit() != 4 )
+            continue;
+
+        BOOST_CHECK_LE( std::abs( shape.GetArcMid().x - schIUScale.MilsToIU( 700 ) ), 10 );
+        arcs++;
+    }
+
+    BOOST_CHECK_EQUAL( arcs, 1 );
+
+    // R91 lists its oversized "Type" attribute after "Value"
+    SCH_SYMBOL* res = SymbolForRefdesUnit( wxT( "R91" ), 1 );
+    BOOST_REQUIRE( res );
+    BOOST_CHECK_EQUAL( res->GetField( FIELD_T::VALUE )->GetTextSize().y,
+                       res->GetField( FIELD_T::REFERENCE )->GetTextSize().y );
+
+    // the double-sided SIGNAL port is wired on to the segment starting 300 mils further right
+    VECTOR2I port;
+
+    forEachItemOfType( SCH_GLOBAL_LABEL_T,
+            [&]( SCH_ITEM* item, const SCH_SHEET_PATH& )
+            {
+                if( static_cast<SCH_LABEL_BASE*>( item )->GetText() == wxT( "SIGNAL" ) )
+                    port = item->GetPosition();
+            } );
+
+    bool bridged = false;
+
+    forEachItemOfType( SCH_LINE_T,
+            [&]( SCH_ITEM* item, const SCH_SHEET_PATH& )
+            {
+                SCH_LINE* line = static_cast<SCH_LINE*>( item );
+
+                if( line->GetLayer() == LAYER_WIRE && line->GetStartPoint() == port
+                    && line->GetEndPoint() == port + VECTOR2I( schIUScale.MilsToIU( 300 ), 0 ) )
+                {
+                    bridged = true;
+                }
+            } );
+
+    BOOST_CHECK( bridged );
+}
+
 BOOST_AUTO_TEST_SUITE_END()

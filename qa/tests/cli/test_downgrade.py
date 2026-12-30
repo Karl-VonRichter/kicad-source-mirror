@@ -57,10 +57,10 @@ class TestDropApproximations(unittest.TestCase):
         self.env["KICAD_CONFIG_HOME"] = str(self.root / "config")
         self.env["LC_ALL"] = "C"
 
-    def cli(self, *args):
+    def cli(self, *args, cwd=None):
         return subprocess.run(
             [os.environ.get("KICAD_CLI", "kicad-cli"), *map(str, args)],
-            env=self.env, capture_output=True, text=True, timeout=60,
+            env=self.env, capture_output=True, text=True, timeout=60, cwd=cwd,
         )
 
     def require_success(self, result):
@@ -544,6 +544,23 @@ class TestDropApproximations(unittest.TestCase):
                 self.assertIn(expected, text)
                 self.assertEqual(table.read_bytes(), original)
 
+    def test_library_table_uris_follow_only_copied_libraries(self):
+        library = self.source / "Local.kicad_sym"
+        library.write_text(HATCH_SYMBOL, encoding="utf-8")
+        rows = (("KiCad", "${KIPRJMOD}/Local.kicad_sym"),
+                ("KiCad", (self.root / "External.kicad_sym").as_posix()),
+                ("Legacy", (self.source / "Old.lib").as_posix()),
+                ("KiCad", library.as_posix()))
+        libs = "".join(f'(lib (name "L{i}") (type "{kind}") (uri "{uri}") (options "") (descr ""))'
+                       for i, (kind, uri) in enumerate(rows))
+        (self.source / "sym-lib-table").write_text(f"(sym_lib_table (version 7) {libs})\n", encoding="utf-8")
+        output = self.root / "table-uris"
+        self.require_success(self.cli("project", "downgrade", self.source / "body_styles.kicad_pro",
+                                      "--target", "10.0", "--force", "--output", output))
+        exported = re.findall(r'\(uri "([^"]*)"\)', (output / "sym-lib-table").read_text(encoding="utf-8"))
+        self.assertEqual(exported[:-1], [uri for _, uri in rows[:-1]])
+        self.assertEqual(Path(exported[-1]), output / library.name)
+
     def test_unrepresentable_library_table_quoting_blocks_before_writes(self):
         (self.source / "Local.kicad_sym").write_text(HATCH_SYMBOL, encoding="utf-8")
         table = self.source / "sym-lib-table"
@@ -791,6 +808,33 @@ class TestDropApproximations(unittest.TestCase):
                     self.assertFalse((output / "LocalSymbols/~Hatch.kicad_sym.lck").exists())
                     self.assertEqual(self.source_snapshot(), original)
 
+
+    def test_relative_symbol_library_exports_like_absolute(self):
+        library = self.source / "Local.kicad_sym"
+        library.write_text(HATCH_SYMBOL)
+        relative = self.root / "relative.kicad_sym"
+        absolute = self.root / "absolute.kicad_sym"
+        for path, output in ((library.name, relative), (library, absolute)):
+            self.require_success(self.cli("sym", "downgrade", path, "--target", "10.0",
+                                          "--output", output, cwd=self.source))
+        self.assertIn('(symbol "Hatch"', relative.read_text())
+        self.assertEqual(relative.read_text(), absolute.read_text())
+
+    def test_relative_symbol_libraries_cannot_bypass_blockers(self):
+        libraries = self.source / "LocalSymbols"
+        libraries.mkdir()
+        (libraries / "Hatch.kicad_sym").write_text(
+            HATCH_SYMBOL.replace('(symbol "Hatch"', '(symbol "Hatch" (power local)', 1))
+        for command, *arguments in (("sym", "LocalSymbols/Hatch.kicad_sym"),
+                                    ("sch", "body_styles.kicad_sch", "--libraries", "LocalSymbols"),
+                                    ("sch", "body_styles.kicad_sch", "--libraries", "LocalSymbols/")):
+            with self.subTest(command=command, arguments=arguments):
+                output = self.root / f"blocked-{command}"
+                result = self.cli(command, "downgrade", *arguments, "--target", "9.0", "--force",
+                                  "--output", output, cwd=self.source)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Local power symbols", result.stdout + result.stderr)
+                self.assertFalse(output.exists())
 
     def test_schematic_library_blockers_leave_no_output_or_source_changes(self):
         libraries = self.source / "UnsupportedSymbols"

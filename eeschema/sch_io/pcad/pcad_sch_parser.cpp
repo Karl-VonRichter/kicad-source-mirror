@@ -454,7 +454,7 @@ void PCAD_SCH_PARSER::parseCompDef( XNODE* aNode, COMP_DEF& aCompDef )
 
             long part = 1;
 
-            if( childStr( child, wxT( "partNum" ) ).ToLong( &part ) && part > 0 )
+            if( childStr( child, wxT( "partNum" ) ).ToLong( &part ) && part >= 0 )
                 pin.partNum = static_cast<int>( part );
 
             aCompDef.compPins.push_back( std::move( pin ) );
@@ -711,6 +711,24 @@ void PCAD_SCH_PARSER::parseNetlist( XNODE* aNode, SCHEMATIC& aSchematic )
 {
     for( XNODE* child = aNode->GetChildren(); child; child = child->GetNext() )
     {
+        // (net "name" (node "refDes" "pad") ...)
+        if( child->GetName() == wxT( "net" ) )
+        {
+            const wxString netName = child->GetAttribute( wxT( "Name" ) );
+
+            for( XNODE* node = child->GetChildren(); node; node = node->GetNext() )
+            {
+                if( node->GetName() != wxT( "node" ) )
+                    continue;
+
+                const wxString both = node->GetAttribute( wxT( "Name" ) );
+
+                aSchematic.netsByNode[{ both.BeforeFirst( ' ' ), both.AfterFirst( ' ' ) }] = netName;
+            }
+
+            continue;
+        }
+
         if( child->GetName() != wxT( "compInst" ) )
             continue;
 
@@ -953,6 +971,7 @@ void PCAD_SCH_PARSER::parseSheet( XNODE* aNode, SHEET& aSheet )
             port.portType = childStr( child, wxT( "portType" ) );
             port.rotation = childAngle( child, wxT( "rotation" ) );
             port.isFlipped = childFlag( child, wxT( "isFlipped" ) );
+            port.hasShortPin = childStr( child, wxT( "portPinLength" ) ) == wxT( "PortPinShort" );
 
             aSheet.ports.push_back( std::move( port ) );
         }
