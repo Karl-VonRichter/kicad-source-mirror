@@ -22,10 +22,13 @@
 
 #include <git2.h>
 #include <project.h>
+#include <settings/kicad_settings.h>
+#include <settings/settings_manager.h>
 #include <wx/filename.h>
 #include <wx/intl.h>
 #include <wx/menu.h>
 #include <wx/settings.h>
+#include <wx/wupdlock.h>
 
 wxDEFINE_EVENT( EVT_LOCAL_HISTORY_REFRESH, wxCommandEvent );
 
@@ -47,6 +50,7 @@ LOCAL_HISTORY_PANE::LOCAL_HISTORY_PANE( KICAD_MANAGER_FRAME* aParent ) :
 
     m_list->Bind( wxEVT_MOTION, &LOCAL_HISTORY_PANE::OnMotion, this );
     m_list->Bind( wxEVT_LIST_ITEM_RIGHT_CLICK, &LOCAL_HISTORY_PANE::OnRightClick, this );
+    m_list->Bind( wxEVT_LIST_COL_RIGHT_CLICK, &LOCAL_HISTORY_PANE::OnHeaderRightClick, this );
     Bind( wxEVT_TIMER, &LOCAL_HISTORY_PANE::OnRefreshTimer, this, m_refreshTimer.GetId() );
     Bind( EVT_LOCAL_HISTORY_REFRESH, &LOCAL_HISTORY_PANE::OnRefreshEvent, this );
 
@@ -63,8 +67,17 @@ void LOCAL_HISTORY_PANE::RefreshHistory( const wxString& aProjectPath )
     if( !IsShownOnScreen() )
         return;
 
+    // Rebuilding resets the list, so remember the place by hash. A list at the top stays there.
+    long     top = m_list->GetTopItem();
+    long     selected = m_list->GetNextItem( -1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED );
+    wxString topHash = top > 0 ? m_commits[top].hash : wxString();
+    wxString selectedHash = selected >= 0 ? m_commits[selected].hash : wxString();
+
+    wxWindowUpdateLocker updateLock( m_list );
+
     m_list->DeleteAllItems();
     m_commits.clear();
+    top = -1;
 
     wxFileName hist( aProjectPath, wxS( ".history" ) );
 
@@ -86,6 +99,9 @@ void LOCAL_HISTORY_PANE::RefreshHistory( const wxString& aProjectPath )
         return;
     }
 
+    KICAD_SETTINGS* cfg = GetAppSettings<KICAD_SETTINGS>( "kicad" );
+    bool            showAutosaves = !cfg || cfg->m_ShowHistoryAutosaves;
+
     wxDateTime now = wxDateTime::Now();
 
     git_oid oid;
@@ -98,6 +114,13 @@ void LOCAL_HISTORY_PANE::RefreshHistory( const wxString& aProjectPath )
         LOCAL_COMMIT_INFO info;
         info.hash = wxString::FromUTF8( git_oid_tostr_s( &oid ) );
         info.summary = wxString::FromUTF8( git_commit_summary( commit ) );
+
+        if( !showAutosaves && info.summary.StartsWith( wxS( "Autosave" ) ) )
+        {
+            git_commit_free( commit );
+            continue;
+        }
+
         info.message = wxString::FromUTF8( git_commit_message( commit ) );
         info.date = wxDateTime( static_cast<time_t>( git_commit_time( commit ) ) );
 
@@ -134,12 +157,25 @@ void LOCAL_HISTORY_PANE::RefreshHistory( const wxString& aProjectPath )
         else if( info.summary.StartsWith( wxS( "Backup" ) ) )
             m_list->SetItemTextColour( row, wxColour( 80, 120, 200 ) );
 
+        if( info.hash == topHash )
+            top = row;
+
+        if( info.hash == selectedHash )
+            m_list->SetItemState( row, wxLIST_STATE_SELECTED, wxLIST_STATE_SELECTED );
+
         m_commits.emplace_back( std::move( info ) );
         git_commit_free( commit );
     }
 
     git_revwalk_free( walk );
     git_repository_free( repo );
+
+    if( top >= 0 )
+    {
+        // Scrolling up from the end leaves the row at the top of the view
+        m_list->EnsureVisible( m_list->GetItemCount() - 1 );
+        m_list->EnsureVisible( top );
+    }
 }
 
 void LOCAL_HISTORY_PANE::OnMotion( wxMouseEvent& aEvent )
@@ -184,6 +220,25 @@ void LOCAL_HISTORY_PANE::OnRightClick( wxListEvent& aEvent )
                },
                restore->GetId() );
     PopupMenu( &menu );
+}
+
+
+void LOCAL_HISTORY_PANE::OnHeaderRightClick( wxListEvent& aEvent )
+{
+    KICAD_SETTINGS* cfg = GetAppSettings<KICAD_SETTINGS>( "kicad" );
+
+    if( !cfg )
+        return;
+
+    wxMenu      menu;
+    wxMenuItem* showAutosaves = menu.AppendCheckItem( wxID_ANY, _( "Show Autosaves" ) );
+    showAutosaves->Check( cfg->m_ShowHistoryAutosaves );
+
+    if( GetPopupMenuSelectionFromUser( menu ) == showAutosaves->GetId() )
+    {
+        cfg->m_ShowHistoryAutosaves = !cfg->m_ShowHistoryAutosaves;
+        RefreshHistory( m_frame->Prj().GetProjectPath() );
+    }
 }
 
 

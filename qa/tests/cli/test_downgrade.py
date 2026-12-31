@@ -251,6 +251,22 @@ class TestDropApproximations(unittest.TestCase):
         self.assertEqual(svgs[0], svgs[1])
         self.assertEqual(polygons[0], polygons[1])
 
+    def test_board_text_expression_uses_project_variables(self):
+        source = self.root / "expression"
+        shutil.copytree(REGRESSIONS / "project_barcode", source)
+        project = source / "project_barcode.kicad_pro"
+        data = json.loads(project.read_text())
+        data["text_variables"]["WIDTH"] = "21"
+        project.write_text(json.dumps(data), encoding="utf-8")
+        board = source / "project_barcode.kicad_pcb"
+        title = "BARCODE: project variables must survive approximation"
+        text = board.read_text()
+        self.assertIn(title, text)
+        board.write_text(text.replace(title, "W=@{${WIDTH}*2}"), encoding="utf-8")
+        output = self.root / "expression.kicad_pcb"
+        self.require_success(self.cli("pcb", "downgrade", board, "--target", "9.0", "--force", "--output", output))
+        self.assertIn('(gr_text "W=42"', output.read_text())
+
     def test_nondefault_tuning_settings_require_consent_and_appear_in_preview_report(self):
         source = self.root / "tuning"
         shutil.copytree(REGRESSIONS / "tuning_model_settings", source)
@@ -560,6 +576,40 @@ class TestDropApproximations(unittest.TestCase):
         exported = re.findall(r'\(uri "([^"]*)"\)', (output / "sym-lib-table").read_text(encoding="utf-8"))
         self.assertEqual(exported[:-1], [uri for _, uri in rows[:-1]])
         self.assertEqual(Path(exported[-1]), output / library.name)
+
+    def test_library_table_uris_outside_the_project_still_resolve(self):
+        name = self.source.name
+        rows = ("${KIPRJMOD}/../Shared.kicad_sym",
+                "${KIPRJMOD}/../../Shared.kicad_sym",
+                "${KICAD11_SYMBOL_DIR}/../Shared.kicad_sym",
+                "${KIPRJMOD}/../" + name + "/Local.kicad_sym")
+        libs = "".join(f'(lib (name "L{i}") (type "KiCad") (uri "{uri}") (options "") (descr ""))'
+                       for i, uri in enumerate(rows))
+        (self.source / "Local.kicad_sym").write_text(HATCH_SYMBOL, encoding="utf-8")
+        (self.source / "sym-lib-table").write_text(f"(sym_lib_table (version 7) {libs})\n", encoding="utf-8")
+        root = self.source.parent
+        expected = {root / "beside": rows[:3],
+                    root / "deeper/export": ((root / "Shared.kicad_sym").as_posix(),
+                                             (root.parent / "Shared.kicad_sym").as_posix(), rows[2])}
+        for output, uris in expected.items():
+            with self.subTest(output=output.name):
+                self.require_success(self.cli("project", "downgrade", self.source / "body_styles.kicad_pro",
+                                              "--target", "10.0", "--force", "--output", output))
+                exported = re.findall(r'\(uri "([^"]*)"\)', (output / "sym-lib-table").read_text(encoding="utf-8"))
+                self.assertEqual([Path(uri) for uri in exported],
+                                 [Path(uri) for uri in (*uris, "${KIPRJMOD}/Local.kicad_sym")])
+
+    def test_derived_symbol_in_folder_library(self):
+        library = self.source / "Local.kicad_symdir"
+        library.mkdir()
+        (library / "Hatch.kicad_sym").write_text(HATCH_SYMBOL)
+        (library / "Derived.kicad_sym").write_text(
+            '(kicad_symbol_lib (version 20260629) (generator "eeschema") (symbol "Derived" (extends "Hatch")))')
+        output = self.root / "folder-library"
+        self.require_success(self.cli("project", "downgrade", self.source / "body_styles.kicad_pro",
+                                      "--target", "10.0", "--output", output))
+        exported = (output / library.name / "Derived.kicad_sym").read_text()
+        self.assertEqual(re.findall(r'\(symbol "(\w+)"', exported), ["Derived"])
 
     def test_unrepresentable_library_table_quoting_blocks_before_writes(self):
         (self.source / "Local.kicad_sym").write_text(HATCH_SYMBOL, encoding="utf-8")

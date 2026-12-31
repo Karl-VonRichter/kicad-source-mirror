@@ -247,4 +247,100 @@ BOOST_AUTO_TEST_CASE( RotatedPolygonCutoutIsExported )
 }
 
 
+BOOST_AUTO_TEST_CASE( EllipticalEdgesAreExported )
+{
+    BOARD board;
+
+    auto addEdge = [&]( SHAPE_T aShape )
+    {
+        PCB_SHAPE* edge = new PCB_SHAPE( &board, aShape );
+        edge->SetLayer( Edge_Cuts );
+        board.Add( edge );
+        return edge;
+    };
+
+    PCB_SHAPE* arc = addEdge( SHAPE_T::ELLIPSE_ARC );
+    arc->SetEllipseMajorRadius( 20000000 );
+    arc->SetEllipseMinorRadius( 10000000 );
+    arc->SetEllipseStartAngle( ANGLE_180 );
+    arc->SetEllipseEndAngle( ANGLE_360 );
+
+    PCB_SHAPE* chord = addEdge( SHAPE_T::SEGMENT );
+    chord->SetStart( arc->GetStart() );
+    chord->SetEnd( arc->GetEnd() );
+
+    PCB_SHAPE* cutout = addEdge( SHAPE_T::ELLIPSE );
+    cutout->SetEllipseCenter( { 0, -5000000 } );
+    cutout->SetEllipseMajorRadius( 4000000 );
+    cutout->SetEllipseMinorRadius( 2000000 );
+
+    KI_TEST::SCOPED_TEMP_DIR    outDir( wxS( "kicad_idf_ellipse_test" ) );
+    const std::filesystem::path emnPath = outDir.Path() / "ellipse.emn";
+
+    JOB_EXPORT_PCB_IDF job;
+    job.m_originMode = IDF_SETTINGS::COORD_ORIGIN::USER;
+    FILENAME_RESOLVER resolver;
+
+    BOOST_REQUIRE( IDF_EXPORTER( &board, &resolver, &job, nullptr ).Export( FromFsPath( emnPath ) ) );
+
+    const std::map<int, std::vector<VECTOR2D>> loops = ReadBoardOutlineLoops( emnPath );
+
+    BOOST_REQUIRE_EQUAL( loops.size(), 2 );
+    CheckLoopContainsPoints( loops.at( 0 ), { arc->GetStart(), { 0, -10000000 }, arc->GetEnd() } );
+    CheckLoopContainsPoints( loops.at( 1 ), { { 4000000, -5000000 }, { -4000000, -5000000 } } );
+}
+
+
+BOOST_AUTO_TEST_CASE( FallbackOutlineIsOnTheBoard )
+{
+    BOARD      board;
+    PCB_SHAPE* stray = new PCB_SHAPE( &board, SHAPE_T::SEGMENT );
+    stray->SetLayer( Edge_Cuts );
+    stray->SetWidth( pcbIUScale.mmToIU( 0.1 ) );
+    stray->SetStart( { 5000000, 10000000 } );
+    stray->SetEnd( { 8000000, 12000000 } );
+    board.Add( stray );
+
+    KI_TEST::SCOPED_TEMP_DIR    outDir( wxS( "kicad_idf_fallback_test" ) );
+    const std::filesystem::path emnPath = outDir.Path() / "outline.emn";
+
+    JOB_EXPORT_PCB_IDF job;
+    job.m_originMode = IDF_SETTINGS::COORD_ORIGIN::USER;
+    FILENAME_RESOLVER resolver;
+
+    BOOST_REQUIRE( IDF_EXPORTER( &board, &resolver, &job, nullptr ).Export( FromFsPath( emnPath ) ) );
+
+    CheckLoopContainsPoints( ReadBoardOutlineLoops( emnPath ).at( 0 ), { stray->GetStart(), stray->GetEnd() } );
+}
+
+
+BOOST_AUTO_TEST_CASE( FootprintOutlineIsBoardOutline )
+{
+    BOARD          board;
+    const VECTOR2I start( 10000000, 10000000 );
+    const VECTOR2I end( 50000000, 40000000 );
+    FOOTPRINT*     footprint = new FOOTPRINT( &board );
+    PCB_SHAPE*     outline = new PCB_SHAPE( footprint, SHAPE_T::RECTANGLE );
+    board.Add( footprint );
+    footprint->Add( outline );
+    outline->SetLayer( Edge_Cuts );
+    outline->SetStart( start );
+    outline->SetEnd( end );
+
+    KI_TEST::SCOPED_TEMP_DIR    outDir( wxS( "kicad_idf_footprint_outline_test" ) );
+    const std::filesystem::path emnPath = outDir.Path() / "outline.emn";
+
+    JOB_EXPORT_PCB_IDF job;
+    job.m_originMode = IDF_SETTINGS::COORD_ORIGIN::USER;
+    FILENAME_RESOLVER resolver;
+
+    BOOST_REQUIRE( IDF_EXPORTER( &board, &resolver, &job, nullptr ).Export( FromFsPath( emnPath ) ) );
+
+    const std::map<int, std::vector<VECTOR2D>> loops = ReadBoardOutlineLoops( emnPath );
+
+    BOOST_REQUIRE_EQUAL( loops.size(), 1 );
+    CheckLoopContainsPoints( loops.at( 0 ), { start, { end.x, start.y }, end, { start.x, end.y } } );
+}
+
+
 BOOST_AUTO_TEST_SUITE_END()

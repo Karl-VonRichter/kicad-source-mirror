@@ -44,7 +44,6 @@
 #include "pns_dragger.h"
 #include "pns_multi_dragger.h"
 #include "pns_block_dragger.h"
-#include "pns_component_dragger.h"
 #include "pns_topology.h"
 #include "pns_diff_pair_placer.h"
 #include "pns_meander_placer.h"
@@ -283,14 +282,9 @@ bool ROUTER::StartDragging( const VECTOR2I& aP, ITEM_SET aStartItems, int aDragM
         useMultidragger = hasDiffPairMembers( aStartItems );
     }
 
-    if( aDragMode & DM_BLOCK )
+    if( ( aDragMode & DM_BLOCK ) || aStartItems.Count( ITEM::SOLID_T ) > 0 )
     {
         m_dragger = std::make_unique<BLOCK_DRAGGER>( this );
-        m_state = DRAG_COMPONENT;
-    }
-    else if( aStartItems.Count( ITEM::SOLID_T ) > 0 )
-    {
-        m_dragger = std::make_unique<COMPONENT_DRAGGER>( this );
         m_state = DRAG_COMPONENT;
     }
     // more than 1 track segment or arc to drag? launch the multisegment dragger
@@ -760,7 +754,7 @@ void ROUTER::markViolations( NODE* aNode, ITEM_SET& aCurrent, NODE::ITEM_VECTOR&
                     removeOriginal = false;
                 }
 
-                m_iface->DisplayItem( tmp.get(), clearance );
+                m_iface->DisplayCollision( tmp.get(), clearance, currentItem );
 
                 if( removeOriginal )
                     aRemoved.push_back( itemToMark );
@@ -777,10 +771,7 @@ void ROUTER::markViolations( NODE* aNode, ITEM_SET& aCurrent, NODE::ITEM_VECTOR&
             LINE* l = static_cast<LINE*>( item );
 
             if( l->EndsWithVia() )
-            {
-                VIA v( l->Via() );
-                aNode->QueryColliding( &v, obstacles );
-            }
+                aNode->QueryColliding( &l->Via(), obstacles );
         }
 
         ITEM_SET draggedItems;
@@ -795,7 +786,7 @@ void ROUTER::markViolations( NODE* aNode, ITEM_SET& aCurrent, NODE::ITEM_VECTOR&
                 continue;
 
             obs.m_item->Mark( obs.m_item->Marker() | MK_VIOLATION );
-            updateItem( item, obs.m_item );
+            updateItem( obs.m_head, obs.m_item );
         }
 
         if( item->Kind() == ITEM::LINE_T )

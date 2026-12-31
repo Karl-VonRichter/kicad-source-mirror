@@ -84,7 +84,6 @@ enum DRAG_MODE
     DM_FREE_ANGLE = 0x8,
     DM_ARC = 0x10,
     DM_ANY = 0x17,
-    DM_COMPONENT = 0x20,
     DM_BLOCK = 0x40
 };
 /**
@@ -110,6 +109,11 @@ enum DRAG_MODE
     virtual bool IsPNSCopperLayer( int aPNSLayer ) const = 0;
     virtual void DisplayItem( const ITEM* aItem, int aClearance, bool aEdit = false,
                                     int aFlags = 0 ) = 0;
+
+    virtual void DisplayCollision( const ITEM* aItem, int aClearance, const ITEM* aCollidingWith )
+    {
+        DisplayItem( aItem, aClearance );
+    }
     virtual void DisplayPathLine( const SHAPE_LINE_CHAIN& aLine, int aImportance ) = 0;
     virtual void DisplayRatline( const SHAPE_LINE_CHAIN& aRatline, NET_HANDLE aNetCode ) = 0;
     virtual void HideItem( ITEM* aItem ) = 0;
@@ -235,7 +239,7 @@ public:
     const ITEM_SET QueryHoverItems( const VECTOR2I& aP, int aSlopRadius = 0 );
 
     bool StartDragging( const VECTOR2I& aP, ITEM* aItem, int aDragMode = DM_ANY );
-    bool StartDragging( const VECTOR2I& aP, ITEM_SET aItems, int aDragMode = DM_COMPONENT );
+    bool StartDragging( const VECTOR2I& aP, ITEM_SET aItems, int aDragMode = DM_ANY );
 
     void SetIterLimit( int aX ) { m_iterLimit = aX; }
     int GetIterLimit() const { return m_iterLimit; };

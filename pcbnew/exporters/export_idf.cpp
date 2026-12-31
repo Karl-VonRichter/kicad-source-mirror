@@ -199,6 +199,36 @@ static void idf_append_shape( PCB_SHAPE* aGraphic, double aScale, double aOffX, 
         break;
     }
 
+    case SHAPE_T::ELLIPSE:
+    case SHAPE_T::ELLIPSE_ARC:
+    {
+        SHAPE_ELLIPSE ellipse =
+                aGraphic->GetShape() == SHAPE_T::ELLIPSE_ARC
+                        ? SHAPE_ELLIPSE( aGraphic->GetEllipseCenter(), aGraphic->GetEllipseMajorRadius(),
+                                         aGraphic->GetEllipseMinorRadius(), aGraphic->GetEllipseRotation(),
+                                         aGraphic->GetEllipseStartAngle(), aGraphic->GetEllipseEndAngle() )
+                        : SHAPE_ELLIPSE( aGraphic->GetEllipseCenter(), aGraphic->GetEllipseMajorRadius(),
+                                         aGraphic->GetEllipseMinorRadius(), aGraphic->GetEllipseRotation() );
+
+        const SHAPE_LINE_CHAIN chain = ellipse.ConvertToPolyline( aGraphic->GetMaxError() );
+
+        for( int ii = 0; ii < chain.SegmentCount(); ++ii )
+        {
+            const SEG seg = chain.CSegment( ii );
+
+            if( seg.A == seg.B )
+                continue;
+
+            sp.x = seg.A.x * aScale + aOffX;
+            sp.y = -seg.A.y * aScale + aOffY;
+            ep.x = seg.B.x * aScale + aOffX;
+            ep.y = -seg.B.y * aScale + aOffY;
+            aLines.push_back( new IDF_SEGMENT( sp, ep ) );
+        }
+
+        break;
+    }
+
     default:
         break;
     }
@@ -215,9 +245,6 @@ static void idf_export_outline( BOARD* aPcb, IDF3_BOARD& aIDFBoard )
     std::list< IDF_SEGMENT* > lines;    // IDF intermediate form of KiCad graphical item
     IDF_OUTLINE* outline = nullptr;     // graphical items forming an outline or cutout
 
-    // Footprint cutouts are emitted separately by idf_export_footprint(); like board cutouts they
-    // belong in the board outline section rather than the Other Outline section.
-
     double offX, offY;
     aIDFBoard.GetUserOffset( offX, offY );
 
@@ -228,6 +255,15 @@ static void idf_export_outline( BOARD* aPcb, IDF3_BOARD& aIDFBoard )
             continue;
 
         idf_append_shape( static_cast<PCB_SHAPE*>( item ), scale, offX, offY, lines );
+    }
+
+    for( FOOTPRINT* footprint : aPcb->Footprints() )
+    {
+        for( BOARD_ITEM* item : footprint->GraphicalItems() )
+        {
+            if( item->Type() == PCB_SHAPE_T && item->GetLayer() == Edge_Cuts )
+                idf_append_shape( static_cast<PCB_SHAPE*>( item ), scale, offX, offY, lines );
+        }
     }
 
     // if there is no outline then use the bounding box
@@ -293,9 +329,9 @@ UseBoundingBox:
 
     // convert to mm and compensate for an assumed LINE_WIDTH line thickness
     double  x   = ( bbbox.GetOrigin().x + LINE_WIDTH / 2 ) * scale + offX;
-    double  y   = ( bbbox.GetOrigin().y + LINE_WIDTH / 2 ) * scale + offY;
+    double  y   = -( bbbox.GetOrigin().y + LINE_WIDTH / 2 ) * scale + offY;
     double  dx  = ( bbbox.GetSize().x - LINE_WIDTH ) * scale;
-    double  dy  = ( bbbox.GetSize().y - LINE_WIDTH ) * scale;
+    double  dy  = -( bbbox.GetSize().y - LINE_WIDTH ) * scale;
 
     double px[4], py[4];
     px[0]   = x;
@@ -778,35 +814,6 @@ void IDF_EXPORTER::exportFootprint( FOOTPRINT* aFootprint, IDF3_BOARD& aIDFBoard
     double dx, dy;
 
     aIDFBoard.GetUserOffset( dx, dy );
-
-    // Footprint Edge_Cuts graphics are board cutouts. IDF has no per-component cutout, so they are
-    // appended to the board outline section where any loop after the first is treated as a cutout.
-    std::list<IDF_SEGMENT*> cutoutLines;
-
-    for( BOARD_ITEM* item : aFootprint->GraphicalItems() )
-    {
-        if( item->Type() != PCB_SHAPE_T || item->GetLayer() != Edge_Cuts )
-            continue;
-
-        idf_append_shape( static_cast<PCB_SHAPE*>( item ), scale, dx, dy, cutoutLines );
-    }
-
-    // GetOutline() consumes at least one segment per call, so this terminates even on open loops.
-    while( !cutoutLines.empty() )
-    {
-        IDF_OUTLINE* cutout = new IDF_OUTLINE;
-        IDF3::GetOutline( cutoutLines, *cutout );
-
-        if( cutout->empty() )
-        {
-            delete cutout;
-            continue;
-        }
-
-        // ownership transfers only on success
-        if( !aIDFBoard.AddBoardOutline( cutout ) )
-            delete cutout;
-    }
 
     for( PAD* pad : aFootprint->Pads() )
     {

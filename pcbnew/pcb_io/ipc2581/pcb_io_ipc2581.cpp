@@ -679,17 +679,15 @@ void PCB_IO_IPC2581::addLocationNode( wxXmlNode* aNode, const PCB_SHAPE& aShape 
                                                KiROUND( aShape.GetRectangleHeight() / 2.0 ) );
         break;
     // Both KiCad and IPC2581 use the center of the circle
-    case SHAPE_T::CIRCLE:
-    case SHAPE_T::ELLIPSE:
-    case SHAPE_T::ELLIPSE_ARC: pos = aShape.GetPosition(); break;
+    case SHAPE_T::CIRCLE: pos = aShape.GetPosition(); break;
 
     // KiCad uses the exact points on the board, so we want the reference location to be 0,0
     case SHAPE_T::POLY:
     case SHAPE_T::BEZIER:
     case SHAPE_T::SEGMENT:
     case SHAPE_T::ARC:
-        pos = VECTOR2D( 0, 0 );
-        break;
+    case SHAPE_T::ELLIPSE:
+    case SHAPE_T::ELLIPSE_ARC: pos = VECTOR2D( 0, 0 ); break;
 
     case SHAPE_T::UNDEFINED:
         wxFAIL;
@@ -1626,7 +1624,7 @@ void PCB_IO_IPC2581::addShape( wxXmlNode* aContentNode, const PCB_SHAPE& aShape,
 
         SHAPE_LINE_CHAIN chain = e.ConvertToPolyline( aShape.GetMaxError() );
 
-        if( aInline )
+        if( aInline || isArc )
         {
             int        stroke_width = aShape.GetStroke().GetWidth();
             LINE_STYLE dash = aShape.GetStroke().GetLineStyle();
@@ -1671,7 +1669,7 @@ void PCB_IO_IPC2581::addShape( wxXmlNode* aContentNode, const PCB_SHAPE& aShape,
         for( const VECTOR2I& pt : chain.CPoints() )
             poly_set.Append( pt );
 
-        if( aShape.GetFillMode() != FILL_T::NO_FILL && !isArc )
+        if( aShape.GetFillMode() != FILL_T::NO_FILL )
         {
             // IPC2581 does not allow strokes on filled elements
             addContourNode( special_node, poly_set, 0, FILL_T::FILLED_SHAPE, 0, LINE_STYLE::SOLID );
@@ -3495,8 +3493,7 @@ wxXmlNode* PCB_IO_IPC2581::addPackage( wxXmlNode* aContentNode, FOOTPRINT* aFp )
         {
             PCB_SHAPE* shape = static_cast<PCB_SHAPE*>( item );
 
-            // Circles and Rectanges only have size information so we need to place them in
-            // a separate node that has a location
+            // Circles and rectangles are written inline, each in its own marking node
             if( shape->GetShape() == SHAPE_T::CIRCLE || shape->GetShape() == SHAPE_T::RECTANGLE )
                 is_abs = false;
         }
@@ -3621,9 +3618,6 @@ wxXmlNode* PCB_IO_IPC2581::addPackage( wxXmlNode* aContentNode, FOOTPRINT* aFp )
 
                 case PCB_SHAPE_T:
                 {
-                    if( !is_abs )
-                        addLocationNode( output_node, *static_cast<PCB_SHAPE*>( item ) );
-
                     // When in Marking context (!is_abs), use inline geometry to avoid
                     // unresolved UserPrimitiveRef errors in validators like Vu2581
                     addShape( output_node, *static_cast<PCB_SHAPE*>( item ), !is_abs );

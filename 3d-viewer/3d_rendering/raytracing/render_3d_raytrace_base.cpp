@@ -1643,16 +1643,19 @@ static float distance( const SFVEC2UI& a, const SFVEC2UI& b )
 }
 
 
-void RENDER_3D_RAYTRACE_BASE::initializeBlockPositions()
+void RENDER_3D_RAYTRACE_BASE::initializeBlockPositions( bool aCoverWindow )
 {
     m_realBufferSize = SFVEC2UI( 0 );
 
     // Calc block positions for fast preview mode
     m_blockPositionsFast.clear();
 
+    // Only an interactive canvas larger than one preview block shows a preview
+    aCoverWindow |= std::min( m_windowSize.x, m_windowSize.y ) <= 4 * RAYPACKET_DIM + 4;
+
     unsigned int i = 0;
 
-    while(1)
+    while( !aCoverWindow )
     {
         const unsigned int mX = DecodeMorton2X(i);
         const unsigned int mY = DecodeMorton2Y(i);
@@ -1670,22 +1673,21 @@ void RENDER_3D_RAYTRACE_BASE::initializeBlockPositions()
             ( blockPos.y < ( (unsigned int)m_windowSize.y - ( 4 * RAYPACKET_DIM + 4 ) ) ) )
         {
             m_blockPositionsFast.push_back( blockPos );
-
-            if( blockPos.x > m_realBufferSize.x )
-                m_realBufferSize.x = blockPos.x;
-
-            if( blockPos.y > m_realBufferSize.y )
-                m_realBufferSize.y = blockPos.y;
+            m_realBufferSize = glm::max( m_realBufferSize, blockPos );
         }
     }
 
-    m_fastPreviewModeSize = m_realBufferSize;
-
-    m_realBufferSize.x = ( ( m_realBufferSize.x + RAYPACKET_DIM * 4 ) & RAYPACKET_INVMASK );
-    m_realBufferSize.y = ( ( m_realBufferSize.y + RAYPACKET_DIM * 4 ) & RAYPACKET_INVMASK );
-
-    m_xoffset = ( m_windowSize.x - m_realBufferSize.x ) / 2;
-    m_yoffset = ( m_windowSize.y - m_realBufferSize.y ) / 2;
+    if( aCoverWindow )
+    {
+        m_realBufferSize = ( SFVEC2UI( m_windowSize.x, m_windowSize.y ) + RAYPACKET_MASK ) & RAYPACKET_INVMASK;
+        m_xoffset = m_yoffset = 0;
+    }
+    else
+    {
+        m_realBufferSize = ( m_realBufferSize + RAYPACKET_DIM * 4u ) & RAYPACKET_INVMASK;
+        m_xoffset = ( m_windowSize.x - m_realBufferSize.x ) / 2;
+        m_yoffset = ( m_windowSize.y - m_realBufferSize.y ) / 2;
+    }
 
     m_postShaderSsao.UpdateSize( m_realBufferSize );
 
