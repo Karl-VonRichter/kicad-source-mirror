@@ -1846,4 +1846,29 @@ BOOST_AUTO_TEST_CASE( NearlyFlatArcBBoxHoldsBulge )
 }
 
 
+// Two crossing arcs have no gap between them
+BOOST_AUTO_TEST_CASE( CollideArcWithArcKeepsClosestGap )
+{
+    const SHAPE_ARC large( VECTOR2I( 0, 0 ), VECTOR2I( -7071068, 7071068 ), -ANGLE_90, 200000 );
+    const SHAPE_ARC crossing( VECTOR2I( 2000000, 9950000 ), VECTOR2I( 0, 9950000 ), ANGLE_90, 200000 );
+    int             actual = -1;
+
+    BOOST_REQUIRE( large.Collide( &crossing, 200000, &actual ) );
+    BOOST_CHECK_LE( actual, 100 );
+}
+
+
+// An arc whose ends meet is a full ring, not a dot where they meet
+BOOST_AUTO_TEST_CASE( TransformClosedArcToPolygon )
+{
+    SHAPE_POLY_SET buffer;
+
+    TransformArcToPolygon( buffer, VECTOR2I( 1000000, 0 ), VECTOR2I( -1000000, 0 ), VECTOR2I( 1000000, 0 ), 200000,
+                           1000, ERROR_INSIDE );
+
+    BOOST_CHECK( buffer.Contains( VECTOR2I( 0, 1000000 ) ) );
+    BOOST_CHECK( !buffer.Contains( VECTOR2I( 0, 0 ) ) );
+}
+
+
 BOOST_AUTO_TEST_SUITE_END()
