@@ -20,7 +20,6 @@
  */
 
 #include <algorithm>
-#include <deque>
 
 #include "pns_router.h"
 #include "pns_debug_decorator.h"
@@ -122,7 +121,7 @@ bool TRACKS_SPREADER::Move( const VECTOR2I& aP, ITEM* aEndItem )
     if( m_currentNode )
     {
         delete m_currentNode;
-        m_currentNode = m_preSpreadNode;
+        m_currentNode = nullptr;
     }
 
     NODE* spreadNode = m_preSpreadNode->Branch();
@@ -133,7 +132,6 @@ bool TRACKS_SPREADER::Move( const VECTOR2I& aP, ITEM* aEndItem )
     if( !clippedHead )
     {
         delete spreadNode;
-        m_currentNode = nullptr;
         return false;
     }
 
@@ -271,7 +269,8 @@ bool TRACKS_SPREADER::Move( const VECTOR2I& aP, ITEM* aEndItem )
         if( !success )
         {
             PNS_DBG( Dbg(), AddItem, &entry.originLine, WHITE, 100000, wxString::Format( "failing-line" ) );
-            break;
+            delete spreadNode;
+            return false;
         }
     }
 
@@ -323,7 +322,8 @@ bool TRACKS_SPREADER::Move( const VECTOR2I& aP, ITEM* aEndItem )
         if( !success )
         {
             PNS_DBG( Dbg(), AddItem, &entry.originLine, WHITE, 100000, wxString::Format( "failing-line-back" ) );
-            break;
+            delete spreadNode;
+            return false;
         }
     }
 
@@ -353,6 +353,7 @@ bool TRACKS_SPREADER::Move( const VECTOR2I& aP, ITEM* aEndItem )
 
         spreadNode->Remove( entry.backwardLine );
         optimizer.Optimize( &entry.backwardLine, &entry.optimizedLine );
+        entry.optimizedLine.Mark( entry.spreadableLine.Marker() );
         spreadNode->Add( entry.optimizedLine );
     }
 
@@ -440,36 +441,26 @@ bool TRACKS_SPREADER::prepareSpreadableLines()
 
     NODE* world = Router()->GetWorld();
 
-    std::deque<LINKED_ITEM*> pending;
-
-    for( ITEM* item : m_auxItems.CItems() )
-    {
-        if( item->OfKind( ITEM::SEGMENT_T | ITEM::ARC_T ) )
-            pending.push_back( static_cast<LINKED_ITEM*>( item ) );
-    }
-
-
     m_rootLine = world->AssembleLine( m_startItem );
 
     // prepare a list of unique LINEs composed of the segments/arcs selected by the users
-    while( !pending.empty() )
+    for( ITEM* item : m_auxItems.CItems() )
     {
-        LINKED_ITEM* item = pending.front();
-        pending.pop_front();
-
-        bool alreadyAssembled =
-                std::any_of( m_lines.begin(), m_lines.end(),
-                             [item, this]( const SPREADABLE_LINE& aLine )
-                             {
-                                 return aLine.originLine.ContainsLink( item ) || m_rootLine.ContainsLink( item );
-                             } );
-
-        if( alreadyAssembled )
+        if( !item->OfKind( ITEM::SEGMENT_T | ITEM::ARC_T ) )
             continue;
 
-        SPREADABLE_LINE line;
-        line.originLine = world->AssembleLine( item );
-        m_lines.push_back( line );
+        LINKED_ITEM* link = static_cast<LINKED_ITEM*>( item );
+
+        bool alreadyAssembled =
+                m_rootLine.ContainsLink( link )
+                || std::any_of( m_lines.begin(), m_lines.end(),
+                                [link]( const SPREADABLE_LINE& aLine )
+                                {
+                                    return aLine.originLine.ContainsLink( link );
+                                } );
+
+        if( !alreadyAssembled )
+            m_lines.emplace_back().originLine = world->AssembleLine( link );
     }
 
     int margin = m_rootLine.Width();
@@ -598,12 +589,12 @@ void TRACKS_SPREADER::determineWalkOrder()
 std::optional<LINE> TRACKS_SPREADER::breakAndReassemble( NODE* aNode, LINE* aOrigLine, const VECTOR2I& aP1,
                                                          const VECTOR2I& aP2 )
 {
-    LINE current( *aOrigLine );
-    aNode->Remove( aOrigLine );
-    SHAPE_LINE_CHAIN newShape( aOrigLine->CLine() );
-    newShape.Split( aP1 );
-    newShape.Split( aP2 );
-    LINE newLine( *aOrigLine, newShape );
+    // Removing the copy clears its links and leaves those of the original for the next move
+    LINE newLine( *aOrigLine );
+    aNode->Remove( newLine );
+    newLine.Mark( aOrigLine->Marker() );
+    newLine.Line().Split( aP1 );
+    newLine.Line().Split( aP2 );
     aNode->Add( newLine );
 
     auto jtA = aNode->FindJoint( aP1, &newLine );
